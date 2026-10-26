@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -12,6 +13,7 @@ import httpx
 import pytest
 import respx
 import time_machine
+from pymongo.errors import PyMongoError
 from sqlalchemy import text
 
 from consensus.core import storage
@@ -43,6 +45,19 @@ def _row(report_id: str) -> dict:
 
 def _stock(code: str = "000333") -> str:
     return factories.stock(code)
+
+
+def _wait_mongo(db, timeout_s: float = 30.0) -> None:
+    """testcontainers returns once the port is open; Mongo may still be coming up for the first connection."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            db.command("ping")
+            return
+        except PyMongoError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.25)
 
 
 # ---------------------------------------------------------------- AC1
@@ -112,6 +127,7 @@ def test_enqueue_pending_skips_empty_pdf_url(mysql, fake_queue):
 # download tests) cannot push Docker over its memory limit before Mongo starts.
 def test_parse_report_success(mysql, mongo_db, minio, fake_models, fake_queue):
     """AC3: model parse -> Mongo parsed_docs + parser/page_count + parsed; extract_report dispatched."""
+    _wait_mongo(mongo_db)
     _stock()
     rid = "AP202610010000000080"
     key = storage.report_key("000333", rid)
@@ -294,6 +310,7 @@ def test_download_report_rejects_non_dfcfw_host_without_request(mysql, minio):
 # ---------------------------------------------------------------- AC3
 def test_parse_report_model_unavailable_returns_to_downloaded(mysql, mongo_db, minio, fake_models):
     """Edge: MODEL_SERVER_UNAVAILABLE -> downloaded again, attempts unchanged, no extract task."""
+    _wait_mongo(mongo_db)
     _stock()
     rid = "AP202610010000000090"
     key = storage.report_key("000333", rid)
@@ -362,6 +379,7 @@ def test_parse_report_unexpected_error_counts_failure(mysql, minio, fake_models)
 # ---------------------------------------------------------------- AC9
 def test_parse_report_copies_parsed_doc_for_same_sha(mysql, mongo_db, minio, fake_models, fake_queue):
     """AC9: same sha256 already parsed -> copy parsed_docs, do not call the model, status parsed."""
+    _wait_mongo(mongo_db)
     _stock()
     source_id = "AP202610010000000110"
     duplicate_id = "AP202610010000000111"
