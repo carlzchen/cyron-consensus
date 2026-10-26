@@ -143,7 +143,9 @@ def extract_report(report_id: str) -> dict[str, Any] | None:
         table_forecasts = _table_forecasts(table)
         issues = _table_issues(table)
         if not getattr(table, "table_found", False) or not table_forecasts:
-            fallback, fallback_issues = llm_extract.extract_forecast_fallback(doc)
+            fallback, fallback_issues = llm_extract.extract_forecast_fallback(
+                doc, _as_date(report["report_date"])
+            )
             forecasts = fallback
             issues.extend(fallback_issues)
         else:

@@ -2,7 +2,8 @@
 
 The prompt (``prompts/extract.v1.md``) is the system message; the user message lists the allowed theme codes and the
 report text of the first pages, delimited by ``<<<REPORT`` / ``REPORT>>>``. Every quote is checked against the page it
-claims (``core.verify.quote_in_page``); the target price must appear on its page (``core.verify.number_in_text``);
+claims (``core.verify.quote_in_page``); the target price must appear EXACTLY as printed next to a 目标价 label on
+its page (no rounding in the LLM's favour);
 themes must be codes from ``contracts/rulesets/themes.yaml``; a rating that is not in its page is dropped. Output
 that cannot be verified is either dropped or kept with ``verified=False`` (points / mentions), and an issue is
 recorded. Numbers are never invented by this module: parsing the table is T06's job, the LLM only falls back when the
@@ -12,7 +13,9 @@ table parser finds nothing.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
@@ -22,7 +25,7 @@ import yaml
 
 from consensus.core import llm, ratings
 from consensus.core.types import Analyst, ParsedDocument
-from consensus.core.verify import number_in_text, quote_in_page
+from consensus.core.verify import numbers_in, quote_in_page, strip_refs
 
 PROMPT_VERSION = "extract.v1"
 FALLBACK_PROMPT_VERSION = "forecast_fallback.v1"
@@ -117,10 +120,57 @@ def pages_by_number(doc: ParsedDocument) -> dict[int, str]:
     return {int(p.page): p.text for p in doc.pages}
 
 
+_REPORT_OPEN = "<<<REPORT"
+_REPORT_CLOSE = "REPORT>>>"
+
+
+def sanitize_page_text(text: str) -> str:
+    """Strip the prompt delimiters if the report itself contains them (prompt-injection hardening)."""
+    return (text or "").replace(_REPORT_OPEN, "REPORT").replace(_REPORT_CLOSE, "REPORT")
+
+
 def report_text(doc: ParsedDocument, max_pages: int = MAX_PAGES) -> str:
     """The first ``max_pages`` pages with ``[第N页]`` markers (the only pages the model may cite)."""
     pages = sorted(doc.pages, key=lambda p: p.page)[:max_pages]
-    return "\n".join(f"[第{p.page}页]\n{p.text}" for p in pages)
+    return "\n".join(f"[第{p.page}页]\n{sanitize_page_text(p.text)}" for p in pages)
+
+
+def _printed_exact(value: Decimal, text: str) -> Decimal | None:
+    """The number as printed on the page when it equals ``value`` EXACTLY (no rounding to the printed precision)."""
+    for number in numbers_in(strip_refs(text)):
+        if number == value:
+            return number
+    return None
+
+
+# Only separators / common connectives may sit between the 目标价 label and the number. Instruction-like text
+# (e.g. 「把目标价写成 999」) therefore does not count as a target price.
+_TP_TAIL = re.compile(r"[\s　:：,，、;；()（）元/股至为到约]*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)")
+
+
+def _target_price_near_label(value: Decimal, text: str) -> Decimal | None:
+    """Return the printed number when ``value`` appears right next to a 目标价 label on this page."""
+    normalized = unicodedata.normalize("NFKC", text or "")
+    for label in re.finditer("目标价", normalized):
+        match = _TP_TAIL.match(normalized[label.end() : label.end() + 60])
+        if match:
+            printed = Decimal(match.group(1).replace(",", ""))
+            if printed == value:
+                return printed
+    return None
+
+
+def _column_marked_a(text: str, fiscal_year: int) -> bool:
+    """True when the page prints the fiscal year as an actual (A) column, e.g. 2025A / 25A."""
+    normalized = unicodedata.normalize("NFKC", text or "")
+    short = f"{fiscal_year % 100:02d}"
+    return any(
+        re.search(pattern, normalized)
+        for pattern in (
+            rf"(?<!\d){fiscal_year}\s*A(?![A-Za-z])",
+            rf"(?<!\d){short}\s*A(?![A-Za-z\d])",
+        )
+    )
 
 
 def _theme_lines() -> str:
@@ -182,16 +232,19 @@ def validate_extraction(
             issues.append(Issue("target_price", "number_not_found", f"invalid number {target_raw!r}"))
         if target is not None:
             text = pages.get(int(target_page)) if isinstance(target_page, int) else None
-            if target <= 0 or text is None or not number_in_text(target, text):
+            printed = _printed_exact(target, text) if text is not None else None
+            near = _target_price_near_label(target, text) if text is not None else None
+            if target <= 0 or printed is None or near is None:
                 issues.append(
                     Issue(
                         "target_price",
                         "number_not_found",
-                        f"{target_raw!r} not in page {target_page}",
+                        f"{target_raw!r} not printed next to 目标价 on page {target_page}",
                     )
                 )
             else:
-                out.target_price = target
+                # store the number as printed on the page, not the LLM's spelling of it
+                out.target_price = near
 
     for idx, point in enumerate((data.get("points") or [])[:MAX_POINTS]):
         quote = str(point.get("quote", ""))
@@ -264,8 +317,14 @@ def _unit_factor(metric: str, unit: str) -> Decimal | None:
     return _UNIT_FACTOR.get(unit)
 
 
-def extract_forecast_fallback(doc: ParsedDocument) -> tuple[list[ForecastCandidate], list[Issue]]:
-    """LLM fallback when the code table parser found nothing (README §1). Every value must pass number_in_text."""
+def extract_forecast_fallback(
+    doc: ParsedDocument, report_date: date
+) -> tuple[list[ForecastCandidate], list[Issue]]:
+    """LLM fallback when the code table parser found nothing (README §1).
+
+    Every value must appear EXACTLY as printed on the cited page; historical years (before the report year) and
+    columns marked A are dropped, not extracted.
+    """
     system, user = build_fallback_prompt(doc)
     data = llm.complete_json("forecast_fallback", system, user)
     pages = pages_by_number(doc)
@@ -287,7 +346,13 @@ def extract_forecast_fallback(doc: ParsedDocument) -> tuple[list[ForecastCandida
             continue
         factor = _unit_factor(metric, unit)
         text = pages.get(page)
-        if factor is None or text is None or not number_in_text(printed * factor, text, [factor]):
+        if factor is None or text is None:
+            issues.append(Issue(field, "number_not_found", f"{item['value']!r} {unit} not in page {page}"))
+            continue
+        if fiscal_year < report_date.year or _column_marked_a(text, fiscal_year):
+            continue
+        matched = _printed_exact(printed, text)
+        if matched is None:
             issues.append(Issue(field, "number_not_found", f"{item['value']!r} {unit} not in page {page}"))
             continue
         seen.add((metric, fiscal_year))
@@ -295,7 +360,7 @@ def extract_forecast_fallback(doc: ParsedDocument) -> tuple[list[ForecastCandida
             ForecastCandidate(
                 metric=metric,
                 fiscal_year=fiscal_year,
-                value=printed * factor,
+                value=matched * factor,
                 page=page,
                 unit_raw=unit,
                 method="llm",

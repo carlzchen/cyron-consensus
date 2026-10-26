@@ -16,11 +16,13 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from consensus.core import mongo
 from consensus.core.config import get_settings
 from consensus.core.db import session_scope
+from consensus.core.errors import AppError, ErrorCode
 from consensus.core.log import logger
 from consensus.core.serialize import dec
 from consensus.core.timeutil import utcnow
@@ -85,19 +87,26 @@ def _backfill_analysts(session: Session, report_id: str, extraction: Extraction,
             if current != analyst.sac_no:
                 issues.append(Issue(field, "schema_invalid", f"existing sac_no {current} differs"))
             continue
-        taken = session.execute(
-            text("SELECT id FROM analysts WHERE sac_no = :s AND id <> :id"),
-            {"s": analyst.sac_no, "id": analyst_id},
-        ).scalar()
-        if taken is not None:
+        try:
+            # A concurrent extraction may have taken the same unique sac_no: roll back only this statement.
+            with session.begin_nested():
+                session.execute(
+                    text(
+                        "UPDATE analysts SET sac_no = :s, updated_at = :t WHERE id = :id AND sac_no IS NULL"
+                    ),
+                    {"s": analyst.sac_no, "t": now, "id": analyst_id},
+                )
+        except IntegrityError:
+            holder = session.execute(
+                text("SELECT id FROM analysts WHERE sac_no = :s"), {"s": analyst.sac_no}
+            ).scalar()
             issues.append(
-                Issue(field, "schema_invalid", f"sac_no {analyst.sac_no} already belongs to analyst {taken}")
+                Issue(
+                    field,
+                    "schema_invalid",
+                    f"sac_no {analyst.sac_no} already belongs to analyst {holder}",
+                )
             )
-            continue
-        session.execute(
-            text("UPDATE analysts SET sac_no = :s, updated_at = :t WHERE id = :id AND sac_no IS NULL"),
-            {"s": analyst.sac_no, "t": now, "id": analyst_id},
-        )
     return issues
 
 
@@ -148,17 +157,19 @@ def _dedupe_forecasts(forecasts: list[ForecastCandidate]) -> list[ForecastCandid
 
 
 def _successors(session: Session, report: _Report) -> list[str]:
-    """Newer reports (same broker + stock, within 365 days) that must recompute their argument changes."""
+    """The immediately following report (same broker + stock, within 365 days) must recompute its changes."""
     limit = report.report_date + timedelta(days=REPORT_RETENTION_DAYS)
-    rows = session.execute(
+    row = session.execute(
         text(
-            "SELECT report_id FROM reports WHERE broker_id = :b AND stock_code = :c "
-            "AND report_date > :d AND report_date <= :lim AND status = 'extracted' "
-            "ORDER BY report_date, report_id"
+            "SELECT report_id, status FROM reports WHERE broker_id = :b AND stock_code = :c "
+            "AND report_date > :d AND report_date <= :lim "
+            "ORDER BY report_date, report_id LIMIT 1"
         ),
         {"b": report.broker_id, "c": report.stock_code, "d": report.report_date, "lim": limit},
-    ).all()
-    return [str(row[0]) for row in rows]
+    ).one_or_none()
+    if row is None or row[1] != "extracted":
+        return []
+    return [str(row[0])]
 
 
 def save_raw(
@@ -338,7 +349,15 @@ def persist_extraction(
             assignments.append("target_price = :tp")
             assignments.append("target_price_source = 'pdf'")
             params["tp"] = extraction.target_price
-        session.execute(text(f"UPDATE reports SET {', '.join(assignments)} WHERE report_id = :r"), params)
+        updated = session.execute(  # type: ignore[attr-defined]
+            text(
+                f"UPDATE reports SET {', '.join(assignments)} WHERE report_id = :r AND status = 'extracting'"
+            ),
+            params,
+        ).rowcount
+        if updated != 1:
+            # Another worker changed the status (sweep / re-delivery): roll the whole transaction back.
+            raise AppError(ErrorCode.CONFLICT, f"report {report_id} is no longer extracting", 409)
 
         # ---- a newer report by the same broker / stock must recompute its changes (spec §4.10)
         successors = _successors(session, report)
