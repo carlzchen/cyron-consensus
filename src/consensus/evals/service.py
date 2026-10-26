@@ -24,6 +24,7 @@ from sqlalchemy import bindparam, text
 
 from consensus.core import models, storage
 from consensus.core.db import session_scope
+from consensus.core.log import logger
 from consensus.core.serialize import dec
 from consensus.extract import tables as extract_tables
 from consensus.extract.tables import TableResult
@@ -317,6 +318,7 @@ class _ParserStats:
         self.table_found = 0
         self.compared = 0
         self.exact = 0
+        self.errors = 0
         self.seconds = 0.0
 
     def as_metrics(self, n: int) -> dict[str, Any]:
@@ -324,6 +326,7 @@ class _ParserStats:
             "table_found_rate": _rate(self.table_found, n),
             "eps_exact_rate": _rate(self.exact, self.compared),
             "avg_seconds": _mean([self.seconds / n]) if n else None,
+            "errors": self.errors,
         }
 
 
@@ -378,18 +381,27 @@ def run_parser_compare(limit: int | None = None) -> dict[str, Any]:
     client = models.get_model_client()
     for row in reports:
         report_id = str(row["report_id"])
+        storage_error: Exception | None = None
         try:
             pdf = storage.get_object(str(row["pdf_object_key"]))
-        except Exception:
+        except Exception as exc:
             pdf = None
+            storage_error = exc
         for prefer in ("mineru", "docling"):
             started = time.perf_counter()
             result: TableResult | None = None
-            if pdf is not None:
+            if storage_error is not None:
+                stats[prefer].errors += 1
+                logger.warning(
+                    "parser_compare: report {} {} could not load pdf: {}", report_id, prefer, storage_error
+                )
+            elif pdf is not None:
                 try:
                     doc = client.parse(pdf, prefer=prefer)
                     result = parse_forecast_tables(doc, row["report_date"])
-                except Exception:
+                except Exception as exc:
+                    stats[prefer].errors += 1
+                    logger.warning("parser_compare: report {} {} failed: {}", report_id, prefer, exc)
                     result = None
             stats[prefer].seconds += time.perf_counter() - started
             _compare_forecasts(result, em_eps.get(report_id, {}), stats[prefer])

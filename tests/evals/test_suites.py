@@ -261,6 +261,50 @@ def test_parser_compare_rates(mysql: str, monkeypatch: pytest.MonkeyPatch, fake_
     assert metrics["docling"]["eps_exact_rate"] == 0.0
     assert metrics["mineru"]["avg_seconds"] is not None
     assert metrics["docling"]["avg_seconds"] is not None
+    assert metrics["mineru"]["errors"] == 0
+    assert metrics["docling"]["errors"] == 0
+
+
+@pytest.mark.integration
+def test_parser_compare_counts_storage_and_parser_errors(
+    mysql: str, monkeypatch: pytest.MonkeyPatch, fake_models: Any
+) -> None:
+    factories.stock("000333")
+    factories.report(
+        "000333",
+        status="downloaded",
+        pdf_object_key="reports/000333/missing.pdf",
+        report_date=date(2026, 9, 11),
+    )
+    parsed_ok = factories.report(
+        "000333",
+        status="downloaded",
+        pdf_object_key="reports/000333/ok.pdf",
+        report_date=date(2026, 9, 10),
+    )
+    factories.forecast(parsed_ok, "eps", 2026, "6.18", source="eastmoney")
+    fake_models.parse_by_prefer = {
+        "mineru": RuntimeError("parser down"),
+        "docling": _parsed_doc("docling", "6.18"),
+    }
+
+    def fake_get(key: str) -> bytes:
+        if key == "reports/000333/missing.pdf":
+            raise RuntimeError("object not found")
+        return b"%PDF-1.4"
+
+    monkeypatch.setattr(service.storage, "get_object", fake_get)
+
+    metrics = service.run_parser_compare()
+
+    assert metrics["n"] == 2
+    # missing.pdf fails for both parsers; ok.pdf fails only for MinerU.
+    assert metrics["mineru"]["errors"] == 2
+    assert metrics["mineru"]["table_found_rate"] == 0.0
+    assert metrics["mineru"]["eps_exact_rate"] is None
+    assert metrics["docling"]["errors"] == 1
+    assert metrics["docling"]["table_found_rate"] == 0.5
+    assert metrics["docling"]["eps_exact_rate"] == 1.0
 
 
 @pytest.mark.integration
@@ -276,6 +320,7 @@ def test_edge_parser_compare_without_downloaded_reports(mysql: str) -> None:
             "table_found_rate": None,
             "eps_exact_rate": None,
             "avg_seconds": None,
+            "errors": 0,
         }
 
 

@@ -30,8 +30,8 @@ DEFAULT_OUT = Path(__file__).resolve().parent / "data" / "retrieval_questions.js
 _SNIPPET = re.compile(r"\s+")
 
 
-def _snippet(text: str, size: int = 24) -> str:
-    return _SNIPPET.sub(" ", text or "").strip()[:size]
+def _snippet(content: str, size: int = 24) -> str:
+    return _SNIPPET.sub(" ", content or "").strip()[:size]
 
 
 def draft_questions(
