@@ -115,7 +115,7 @@ erDiagram
 |---|---|---|---|---|---|
 | id | BIGINT UNSIGNED AI | 否 | | PK | |
 | em_author_id | VARCHAR(20) | 否 | | UNIQUE | 东财 `author` 字段里点号前的编号（例如 `11000254035.陈伟奇` → `11000254035`），所有报告元数据都有 |
-| sac_no | CHAR(13) | 是 | | UNIQUE | 执业证书编号 `^S\d{12}$`；PDF 抽取后按「同一报告内姓名相同」回填，空 = 未知 |
+| sac_no | CHAR(14) | 是 | | UNIQUE | 执业证书编号 `^S\d{13}$`（例如 S0980520110004；0003 迁移把列从 CHAR(13) 改为 CHAR(14)）；PDF 抽取后按「同一报告内姓名相同」回填，空 = 未知 |
 | name | VARCHAR(50) | 否 | | | |
 | broker_id | BIGINT UNSIGNED | 否 | | FK brokers.id ON DELETE RESTRICT | 最近一次出现时所在券商（换券商时更新） |
 | created_at / updated_at | DATETIME(6) | 否 | | | |
