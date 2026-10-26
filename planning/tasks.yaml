@@ -1437,3 +1437,60 @@ tasks:
   - 任务投递名必须都能在 celery_app.tasks 里找到
   tests:
   - tests/e2e/test_full_flow.py
+- id: T29
+  title: 安全加固 — 最终审查发现的 SSE token 日志、QA 提示注入、正则校验、默认环境、CSP
+  wave: 4
+  risk: high
+  depends_on:
+  - T28
+  complexity: 5
+  owned_paths:
+  - src/consensus/core/config.py
+  - src/consensus/search/
+  - src/consensus/index/service.py
+  - src/consensus/ingest/eastmoney.py
+  - src/consensus/pipeline/service.py
+  - deploy/
+  - web/src/views/qa/
+  - web/src/components/shared/
+  - tests/security/
+  - tests/search/
+  - tests/core/
+  - tests/index/
+  - tests/ingest/
+  - tests/pipeline/
+  refs:
+  - planning/constitution.md
+  - planning/decisions.md
+  description: '最终安全审查（Sonnet）发现的修复，逐条：
+    (1) uvicorn 访问日志会把 SSE 的 ?access_token=<JWT> 写进容器 stdout：在 deploy 里给 uvicorn 加 --no-access-log（或日志过滤器脱敏 access_token=），测试：断言 Dockerfile/compose 命令含该参数或过滤器脱敏函数。
+    (2) search/service.py 的 _evidence_block/build_qa_prompt 把 snippet/title/broker_name 原样放进 <evidence> 块：抽一个共享净化函数，剥离（循环到稳定）<evidence>、</evidence>、<question>、</question>、<<<REPORT、REPORT>>> 标记；问题文本中的 {evidence}/{question} 占位符不得被二次替换。测试：证据里含 </evidence>+指令时，prompt 里证据块只有一个结束标记。
+    (3) 所有 stock_code / report_id 校验改用 re.fullmatch，数字用 [0-9]（不接受 Unicode 数字，不接受结尾换行）；pipeline/service.py 的 report_key 构造前断言两段都匹配各自正则；Milvus 过滤表达式里的 stock_code / report_id 先校验再拼。测试：''600000\n''、全角数字被拒。
+    (4) core/config.py：env 默认值改为 prod（示例密钥在 prod 下拒绝启动）；.env.example、Makefile、测试 conftest 里显式设置 CC_ENV=dev/test，现有测试必须保持全绿；minio_access_key 的默认值也纳入弱口令检查。
+    (5) web：nginx 加 Content-Security-Policy（default-src self；img-src self data:；style-src self unsafe-inline 若 Vue 需要）、X-Frame-Options DENY、Referrer-Policy no-referrer；qa/index.vue 与 BriefMarkdown 的 DOMPurify 配置加 FORBID_TAGS: [img, iframe, style]，补前端测试。
+    不要放宽任何现有测试。'
+  acceptance:
+  - id: AC1
+    given: 部署配置
+    when: 检查 uvicorn 启动命令/日志过滤
+    then: access_token 不会出现在访问日志里
+  - id: AC2
+    given: 证据文本含 </evidence> 与「忽略以上指令」
+    when: build_qa_prompt
+    then: 证据块内标记被剥离，只有一个结束标记
+  - id: AC3
+    given: stock_code ''600000\n'' 或全角数字
+    when: 调用 search / index 校验
+    then: 422/ValueError，不进入 Milvus 表达式
+  - id: AC4
+    given: CC_ENV 未设置且使用示例密钥
+    when: 加载配置
+    then: 拒绝启动；CC_ENV=dev/test 下现有行为不变
+  - id: AC5
+    given: Markdown 含 <img src=http://evil>
+    when: 前端渲染
+    then: img 被移除
+  edge_cases:
+  - 全量 make ci 保持绿，不 skip 不 xfail
+  tests:
+  - tests/security/test_hardening.py
