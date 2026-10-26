@@ -1,0 +1,39 @@
+{
+  "name": "cyron-consensus-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit -p tsconfig.app.json && vite build",
+    "test": "vitest run",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.2",
+    "cytoscape": "^3.34.4",
+    "dompurify": "^3.4.17",
+    "echarts": "^5.6.0",
+    "element-plus": "^2.14.7",
+    "marked": "^15.0.12",
+    "pinia": "^3.0.4",
+    "vue": "^3.5.44",
+    "vue-echarts": "^7.0.3",
+    "vue-router": "^4.6.4"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@types/node": "^22.20.5",
+    "@vitejs/plugin-vue": "^5.2.4",
+    "@vue/test-utils": "^2.5.1",
+    "eslint": "^9.39.5",
+    "eslint-plugin-vue": "^9.33.0",
+    "globals": "^15.15.0",
+    "jsdom": "^26.1.0",
+    "typescript": "~5.7",
+    "typescript-eslint": "^8.72.0",
+    "vite": "^6.4.5",
+    "vitest": "^3.2.7",
+    "vue-tsc": "^2.2.12"
+  }
+}

@@ -515,7 +515,8 @@ class MentionView(BaseModel):
 
 class AnalystView(BaseModel):
     name: str
-    sac_no: str
+    em_author_id: str
+    sac_no: str | None
 
 
 class ThemeRef(BaseModel):
@@ -546,15 +547,17 @@ class ReportDetail(BaseModel):
     rating_norm: RatingLevel | None
     rating_raw: str | None
     target_price: Decimal | None
+    target_price_source: str | None = Field(..., description="eastmoney | pdf | null")
+    broker_rating_raw: str | None = Field(
+        ..., description="broker's own wording, e.g. 优于大市"
+    )
     status: ReportStatus
     has_pdf: bool
     industry: str | None
     em_rating_raw: str | None
     pdf_rating_raw: str | None
     parser: str | None = Field(..., description="mineru | docling | null")
-    page_count: int | None = Field(
-        ..., description="from Mongo parsed_docs; null if not parsed"
-    )
+    page_count: int | None = Field(..., description="parsed page count if parsed")
     analysts: list[AnalystView]
     forecasts: list[Forecast]
     em_mismatches: list[EpsMismatch] = Field(

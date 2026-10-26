@@ -1,0 +1,132 @@
+# Local deployment (spec §6). Memory limits sum to ~6.3 GB (Docker Desktop has 8 GB).
+name: cyron-consensus
+
+x-app: &app
+  build: {context: ../.., dockerfile: deploy/compose/python.Dockerfile}
+  image: cyron-consensus/app:dev
+  env_file: ../../.env
+  environment:
+    CC_ENV: prod
+    CC_MYSQL_URL: mysql+pymysql://consensus_app:${MYSQL_APP_PASSWORD}@mysql:3306/consensus
+    CC_MYSQL_OWNER_URL: mysql+pymysql://consensus_owner:${MYSQL_OWNER_PASSWORD}@mysql:3306/consensus
+    CC_MONGO_URL: mongodb://mongo:27017
+    CC_REDIS_URL: redis://redis:6379/0
+    CC_MINIO_ENDPOINT: minio:9000
+    CC_MILVUS_URI: http://milvus:19530
+    CC_NEO4J_URI: bolt://neo4j:7687
+    CC_MODEL_SERVER_URL: http://host.docker.internal:8101
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  depends_on:
+    mysql: {condition: service_healthy}
+    redis: {condition: service_healthy}
+    mongo: {condition: service_started}
+    minio: {condition: service_started}
+    milvus: {condition: service_healthy}
+    neo4j: {condition: service_started}
+  restart: unless-stopped
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    ports: ["127.0.0.1:8080:80"]
+    volumes:
+      - ../nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../../web/dist:/usr/share/nginx/html:ro
+    depends_on: [api]
+    mem_limit: 64m
+    restart: unless-stopped
+
+  api:
+    <<: *app
+    mem_limit: 768m
+
+  worker:
+    <<: *app
+    command: ["celery", "-A", "consensus.core.celery_app", "worker", "-Q", "default,parse", "--concurrency", "3",
+              "--loglevel", "INFO"]
+    mem_limit: 1g
+
+  beat:
+    <<: *app
+    command: ["celery", "-A", "consensus.core.celery_app", "beat", "--loglevel", "INFO",
+              "--schedule", "/tmp/celerybeat-schedule"]
+    mem_limit: 128m
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: consensus
+      MYSQL_APP_PASSWORD: ${MYSQL_APP_PASSWORD}
+      MYSQL_OWNER_PASSWORD: ${MYSQL_OWNER_PASSWORD}
+    command: ["--innodb-buffer-pool-size=256M", "--max-connections=100", "--default-time-zone=+00:00"]
+    volumes:
+      - mysql:/var/lib/mysql
+      - ./mysql-init:/docker-entrypoint-initdb.d:ro
+    ports: ["127.0.0.1:3306:3306"]
+    healthcheck: {test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"], interval: 5s, retries: 30}
+    mem_limit: 768m
+
+  mongo:
+    image: mongo:7
+    command: ["--wiredTigerCacheSizeGB", "0.25"]
+    volumes: [mongo:/data/db]
+    ports: ["127.0.0.1:27017:27017"]
+    mem_limit: 512m
+
+  redis:
+    image: redis:8.2-alpine
+    command: ["redis-server", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction", "--appendonly", "yes"]
+    volumes: [redis:/data]
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 30}
+    mem_limit: 256m
+
+  minio:
+    image: pgsty/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${CC_MINIO_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${CC_MINIO_SECRET_KEY}
+    volumes: [minio:/data]
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    mem_limit: 256m
+
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.16
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+    command: ["etcd", "-advertise-client-urls=http://127.0.0.1:2379", "-listen-client-urls", "http://0.0.0.0:2379",
+              "--data-dir", "/etcd"]
+    volumes: [etcd:/etcd]
+    mem_limit: 256m
+
+  milvus:
+    image: milvusdb/milvus:v2.5.14
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+      MINIO_ACCESS_KEY_ID: ${CC_MINIO_ACCESS_KEY}
+      MINIO_SECRET_ACCESS_KEY: ${CC_MINIO_SECRET_KEY}
+      MINIO_BUCKET_NAME: milvus
+    volumes: [milvus:/var/lib/milvus]
+    ports: ["127.0.0.1:19530:19530"]
+    depends_on: [etcd, minio]
+    healthcheck: {test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"], interval: 10s, retries: 30, start_period: 60s}
+    mem_limit: 1536m
+
+  neo4j:
+    image: neo4j:5.26-community
+    environment:
+      NEO4J_AUTH: neo4j/${CC_NEO4J_PASSWORD}
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 256m
+    volumes: [neo4j:/data]
+    ports: ["127.0.0.1:7474:7474", "127.0.0.1:7687:7687"]
+    mem_limit: 1g
+
+volumes: {mysql: {}, mongo: {}, redis: {}, minio: {}, etcd: {}, milvus: {}, neo4j: {}}

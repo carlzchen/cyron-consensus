@@ -19,7 +19,8 @@
 - 买方分析师每天收到几十到上百篇卖方研报。真正要知道的是：**谁改了评级、谁改了盈利预测、一致预期往哪个方向动、分歧多大、多头逻辑变没变、券商在推什么产业链和主题**。
 - 商业工具（AlphaSense、Wind 研报、萝卜投研、朝阳永续一致预期）价格高、不开放；一致预期数据库（朝阳永续 / Wind）是机构标配。本项目做它的核心，并补上它们不做的「观点变化」。
 - **分析师预测修正动量**是学术和业界都记录过的效应（盈利预测上调的股票随后倾向于跑赢）。本项目用自己算出的一致预期**检验**这一效应在沪深300 上是否存在，而不是宣称发现了新 alpha。
-- 数据源：东方财富研报中心（akshare `stock_research_report_em`），每篇报告提供：股票代码、报告名称、东财评级、机构、未来三年 EPS 预测、行业、日期、PDF 链接。实测：美的集团 267 篇、贵州茅台 772 篇（38 家机构），PDF 约 0.7–3 MB。
+- 数据源：东方财富研报中心的公开 JSON 列表接口 `https://reportapi.eastmoney.com/report/list`（akshare `stock_research_report_em` 内部调用的同一个接口；我们直接调用，因为 akshare 丢掉了券商原始评级、目标价、分析师编号、页数和上一年预测）。每篇报告提供：股票、标题、机构、日期、infoCode、东财评级、券商原始评级、目标价、分析师（东财编号 + 姓名）、行业、页数、EPS 预测。实测：美的集团 267 篇、贵州茅台 772 篇（38 家机构），PDF 约 0.6–3 MB。
+- **东财的 EPS 预测是按「当前年份」重排的**：`currentYear`（响应字段，2026）对应 `predictThisYearEps`，`predictLastYearEps` = currentYear−1，`predictNextYearEps` = +1，`predictNextTwoYearEps` = +2。老报告对早于 currentYear−1 的财年的预测在接口里已经不存在。因此：入库只 upsert、**永不删除**已存的预测（跨年后东财会再重排，已入库的历史要保住）；早年财年的预测只能来自 PDF 抽取。
 
 ### 1.1 借鉴的开源项目
 
@@ -101,7 +102,21 @@
 ### 4.3 盈利预测
 
 - 指标：`eps`（元/股）、`net_profit`（归母净利润，亿元）、`revenue`（营业收入，亿元）。PDF 里写「百万元」「万元」的由代码换算成亿元。
-- 每条预测：(report_id, stock_code, metric, fiscal_year, value, source)，`source ∈ {eastmoney, pdf}`。东财接口只提供 eps；pdf 抽取提供三个指标。
+- 每条预测：(report_id, stock_code, metric, fiscal_year, value, source)，`source ∈ {eastmoney, pdf}`。东财接口只提供 eps（财年按上面的 currentYear 规则换算成绝对年份，空字符串 = 没有）；pdf 抽取提供三个指标。
+
+### 4.3a 东财字段映射（ingest 照此实现）
+
+| 东财字段 | 入库 |
+|---|---|
+| `infoCode` | `reports.report_id`（PDF 链接 = `https://pdf.dfcfw.com/pdf/H3_{infoCode}_1.pdf`） |
+| `stockCode` / `stockName` | `reports.stock_code`；股票不在 `stocks` 表时先插入（name、exchange 按代码首位推断） |
+| `orgSName` | `brokers.name` |
+| `title`、`publishDate`（取日期部分）、`indvInduName`、`attachPages` | `title`、`report_date`、`industry`、`page_count` |
+| `emRatingName` | `em_rating_raw` → `em_rating_norm`（`core.ratings.normalize_rating`） |
+| `sRatingName` | `broker_rating_raw`（只展示） |
+| `indvAimPriceT`（空串或 0 = 无） | `target_price`，`target_price_source = eastmoney`（PDF 抽到并校验通过时覆盖为 pdf） |
+| `author`（`"11000254035.陈伟奇"` 列表） | `analysts(em_author_id, name, broker_id)` upsert + `report_analysts(position = 列表下标)` |
+| `predictLastYearEps` / `ThisYear` / `NextYear` / `NextTwoYear` | `forecasts(metric=eps, fiscal_year = currentYear−1 / +0 / +1 / +2, source = eastmoney, method = eastmoney)`，空串跳过 |
 - 数值用 `DECIMAL(20,6)`，Python 里用 `Decimal`，JSON 里是字符串。
 
 ### 4.4 FY1 / FY2 与 12 个月远期 EPS
@@ -126,6 +141,7 @@
 ### 4.7 信号研究（只做检验）
 
 - 样本：沪深300 **当前**成分股（幸存者偏差在报告里写明并单列）；2 年回填的每个月末。
+- 目标财年：东财只保留 currentYear−1 起的预测（§1），所以每个月末 t 的修正动量用 12 个月远期 EPS，FY1 缺失时退化为「t 时刻 ≥ FY1 且在 t 和 t−63 交易日两个时点都有 ≥ 3 家券商覆盖的最早财年」；结果里记录每个月实际使用的财年。
 - 修正动量：`rev_mom(t) = (fwd_eps(t) − fwd_eps(t − 63 个交易日)) / close(t)`；修正广度：`breadth(t) = (上调数 − 下调数) / 修正总数`（过去 63 个交易日，FY1 eps）。
 - 检验：月度截面 Spearman RankIC（对下个月收益）、IC 均值、ICIR、t 值、五分组收益；评级上调事件研究：事件日 = 报告日（若非交易日取下一个交易日），CAR[0, +20] 相对沪深300，均值、t 值、样本数。行情来自 akshare（前复权日线），按天缓存。
 - 页面和 README 写清楚：样本只有约 24 个月、有幸存者偏差、未扣交易成本、**不是策略业绩**。

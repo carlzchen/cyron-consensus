@@ -47,11 +47,13 @@ CREATE TABLE brokers (
 
 CREATE TABLE analysts (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-  sac_no CHAR(13) NOT NULL,
+  em_author_id VARCHAR(20) NOT NULL,
+  sac_no CHAR(13) NULL,
   name VARCHAR(50) NOT NULL,
   broker_id BIGINT UNSIGNED NOT NULL,
   created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  CONSTRAINT uq_analysts_em UNIQUE (em_author_id),
   CONSTRAINT uq_analysts_sac UNIQUE (sac_no),
   CONSTRAINT fk_analysts_broker FOREIGN KEY (broker_id) REFERENCES brokers(id) ON DELETE RESTRICT
 );
@@ -64,9 +66,12 @@ CREATE TABLE reports (
   report_date DATE NOT NULL,
   em_rating_raw VARCHAR(20) NULL,
   em_rating_norm TINYINT NULL,
+  broker_rating_raw VARCHAR(30) NULL,
   pdf_rating_raw VARCHAR(20) NULL,
   pdf_rating_norm TINYINT NULL,
   target_price DECIMAL(20,6) NULL,
+  target_price_source VARCHAR(10) NULL,
+  page_count SMALLINT NULL,
   industry VARCHAR(50) NULL,
   pdf_url VARCHAR(300) NULL,
   pdf_sha256 CHAR(64) NULL,
@@ -83,6 +88,8 @@ CREATE TABLE reports (
   CONSTRAINT ck_reports_em_rating CHECK (em_rating_norm IS NULL OR em_rating_norm BETWEEN 1 AND 5),
   CONSTRAINT ck_reports_pdf_rating CHECK (pdf_rating_norm IS NULL OR pdf_rating_norm BETWEEN 1 AND 5),
   CONSTRAINT ck_reports_tp CHECK (target_price IS NULL OR target_price > 0),
+  CONSTRAINT ck_reports_tp_src CHECK ((target_price IS NULL AND target_price_source IS NULL) OR
+    (target_price IS NOT NULL AND target_price_source IN ('eastmoney','pdf'))),
   CONSTRAINT ck_reports_parser CHECK (parser IS NULL OR parser IN ('mineru','docling')),
   CONSTRAINT ck_reports_status CHECK (status IN ('meta_only','pending','downloading','downloaded','parsing','parsed',
     'extracting','extracted','download_failed','parse_failed','extract_failed')),

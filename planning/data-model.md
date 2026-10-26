@@ -114,7 +114,8 @@ erDiagram
 | 字段 | 类型 | 空 | 默认 | 约束 | 说明 |
 |---|---|---|---|---|---|
 | id | BIGINT UNSIGNED AI | 否 | | PK | |
-| sac_no | CHAR(13) | 否 | | UNIQUE | 执业证书编号 `^S\d{12}$`；没有编号的分析师不入库 |
+| em_author_id | VARCHAR(20) | 否 | | UNIQUE | 东财 `author` 字段里点号前的编号（例如 `11000254035.陈伟奇` → `11000254035`），所有报告元数据都有 |
+| sac_no | CHAR(13) | 是 | | UNIQUE | 执业证书编号 `^S\d{12}$`；PDF 抽取后按「同一报告内姓名相同」回填，空 = 未知 |
 | name | VARCHAR(50) | 否 | | | |
 | broker_id | BIGINT UNSIGNED | 否 | | FK brokers.id ON DELETE RESTRICT | 最近一次出现时所在券商（换券商时更新） |
 | created_at / updated_at | DATETIME(6) | 否 | | | |
@@ -131,9 +132,12 @@ erDiagram
 | report_date | DATE | 否 | | | |
 | em_rating_raw | VARCHAR(20) | 是 | | | 东财评级原文；空串存 NULL |
 | em_rating_norm | TINYINT | 是 | | CHECK 1–5 | 映射后；映射表没有 → NULL |
+| broker_rating_raw | VARCHAR(30) | 是 | | | 东财 `sRatingName`：券商自己的评级原文（例如「优于大市」「买进(Buy)」），只展示，不参与计算 |
 | pdf_rating_raw | VARCHAR(20) | 是 | | | PDF 抽取 |
 | pdf_rating_norm | TINYINT | 是 | | CHECK 1–5 | |
-| target_price | DECIMAL(20,6) | 是 | | CHECK > 0 | 元；PDF 抽取并通过数字校验 |
+| target_price | DECIMAL(20,6) | 是 | | CHECK > 0 | 元。来源优先级：PDF 抽取并通过数字校验 > 东财 `indvAimPriceT` |
+| target_price_source | VARCHAR(10) | 是 | | CHECK：与 target_price 同时为空，或 in (eastmoney, pdf) | |
+| page_count | SMALLINT | 是 | | | 东财 `attachPages`；解析后以解析结果为准 |
 | industry | VARCHAR(50) | 是 | | | |
 | pdf_url | VARCHAR(300) | 是 | | | |
 | pdf_sha256 | CHAR(64) | 是 | | | |

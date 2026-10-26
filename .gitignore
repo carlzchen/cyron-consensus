@@ -8,3 +8,7 @@ node_modules/
 .DS_Store
 .opencode/
 .pipeline/
+data/
+web/node_modules/
+web/dist/
+tests/fixtures/pdf/

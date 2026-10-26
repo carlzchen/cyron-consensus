@@ -9,8 +9,6 @@ permissions:
   contents: read
 
 jobs:
-  # 任务分支（task/<id>）只能改它在 planning/tasks.yaml 里拥有的路径。
-  # 检查脚本和 tasks.yaml 都从基准分支读取，PR 自己改了也没用。
   owned-paths:
     if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'task/')
     runs-on: ubuntu-latest
@@ -31,22 +29,15 @@ jobs:
 
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-
-      # ===== 阶段 3 由规划者按技术栈修改 =====
-      # 在这里装语言运行时和依赖，例如：
-      #   - uses: actions/setup-python@v5
-      #     with: { python-version: "3.12" }
-      #   - uses: astral-sh/setup-uv@v6
-      #   - run: uv sync --frozen
-      # 或：
-      #   - uses: actions/setup-node@v4
-      #     with: { node-version: "22", cache: npm }
-      #   - run: npm ci
-      # 需要数据库的话加 services（postgres 等），并保证测试能在
-      # 多个 worktree 里同时运行（不要写死端口和库名）。
-      # =========================================
-
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - uses: actions/setup-node@v4
+        with: {node-version: "22", cache: npm, cache-dependency-path: web/package-lock.json}
+      # Integration tests use testcontainers (Docker is available on ubuntu-latest runners).
       - name: make ci
         run: make ci

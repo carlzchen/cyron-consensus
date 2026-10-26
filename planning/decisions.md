@@ -36,3 +36,21 @@
 - 决定：集合用 `consistency_level="Strong"`
 - 理由：数据量小（几十万块），强一致的延迟代价可以忽略；避免「刚索引的报告问答查不到」
 - 重新考虑：数据量上百万、检索延迟成为瓶颈时
+
+### X06 · 2026-10-26 · MinerU 4 的调用方式
+- 问题：MinerU 4 的 CLI 改成了「文档库」模式，只输出 Markdown；`mineru[core]` extra 不存在
+- 方案：A 降级到 MinerU 2.x；B 用 4.x 的 Python API `mineru.parser.parse(tier="standard")` + `render_content_list`
+- 决定：B，依赖写 `mineru>=4.0,<5`
+- 实测（本机 M1 Pro，两篇真实研报）：6 页 19.7 秒、5 页 40.9 秒（首次加载模型约 80 秒）；盈利预测表 HTML 完整；内部用 multiprocessing spawn，必须在 `__main__` 保护下或服务进程里调用
+- 重新考虑：解析速度 < 100 篇/小时或表格质量不够时，对比 basic tier 或 Docling
+
+### X07 · 2026-10-26 · 研报元数据来源
+- 问题：akshare `stock_research_report_em` 丢掉了券商原始评级、目标价、分析师编号、页数、上一年预测；而且东财按当前年份重排预测，老报告早期财年的预测不存在
+- 方案：A 继续用 akshare；B 直接调用 akshare 内部调用的同一个公开 JSON 接口 `reportapi.eastmoney.com/report/list`
+- 决定：B（仍是公开 API，不爬网页，限速）；字段映射写进 spec §4.3a；forecasts 只 upsert 永不删除；信号研究的目标财年规则写进 spec §4.7
+- 重新考虑：接口变更或被限制时
+
+### X08 · 2026-10-26 · 分析师主键
+- 方案：A 只用 PDF 里的 SAC 编号（只有解析过的报告才有）；B 用东财元数据 `author` 里的编号（所有报告都有），SAC 编号 PDF 抽到后回填
+- 决定：B（推送前修改 0001：analysts.em_author_id 唯一非空，sac_no 可空唯一；reports 增加 broker_rating_raw、target_price_source、page_count）
+- 理由：图谱和分析师统计覆盖全部报告，而不只是 60 只解析股票
