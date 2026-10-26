@@ -179,6 +179,30 @@ def test_analyst_cannot_call_admin_job_and_ops_endpoints(
     assert _code(resp) == "FORBIDDEN"
 
 
+def test_list_jobs_filters_and_orders(api_client, make_user, auth_headers) -> None:
+    admin = make_user("admin")
+    first = jobs.create("pipeline_sweep", {}, created_by=admin["id"])
+    second = jobs.create("graph_rebuild", {}, created_by=admin["id"])
+
+    all_jobs = api_client.get("/api/v1/jobs", headers=auth_headers(admin))
+    assert all_jobs.status_code == 200, all_jobs.text
+    body = all_jobs.json()
+    assert body["total"] == 2
+    assert [item["id"] for item in body["items"]] == [second, first]
+
+    filtered = api_client.get("/api/v1/jobs?status=queued&kind=graph_rebuild", headers=auth_headers(admin))
+    assert filtered.status_code == 200
+    assert [item["id"] for item in filtered.json()["items"]] == [second]
+
+    empty = api_client.get("/api/v1/jobs?kind=parse_report", headers=auth_headers(admin))
+    assert empty.status_code == 200
+    assert empty.json()["items"] == []
+
+    invalid = api_client.get("/api/v1/jobs?status=bogus", headers=auth_headers(admin))
+    assert invalid.status_code == 422
+    assert _code(invalid) == "VALIDATION_ERROR"
+
+
 def test_job_visibility_and_events_admin_or_owner_only(api_client, make_user, auth_headers, redis) -> None:
     owner = make_user("analyst")
     other = make_user("analyst")
