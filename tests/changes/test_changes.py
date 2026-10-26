@@ -377,3 +377,216 @@ def test_new_report_without_index_done_returns_immediately(
     assert helpers.report_row(new)["changes_status"] == "pending"
     assert fake_queue.calls == []
     assert fake_llm.calls == []
+
+
+def test_comparison_failure_marks_failed_and_counts_attempt(
+    mysql: str, milvus: Any, fake_models: Any, fake_llm: Any
+) -> None:
+    """MUST-FIX 2: only a failed comparison marks the stage failed and bumps stage_attempts."""
+    broker = helpers.factories.broker("国信证券")
+    _setup_report(
+        broker,
+        date(2026, 9, 1),
+        [(0, "bull", "旧观点", 1)],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    new, _ = _setup_report(
+        broker,
+        date(2026, 9, 10),
+        [(0, "bull", "旧观点更强化", 2)],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    fake_models.rerank_fn = similarity
+    # no fake_llm.json_responses["argument_judge"] -> the judge call raises
+    with pytest.raises(AssertionError):
+        changes_report.run(report_id=new)
+    row = helpers.report_row(new)
+    assert row["changes_status"] == "failed"
+    assert row["stage_attempts"] == 1
+
+    with pytest.raises(AssertionError):
+        changes_report.run(report_id=new)
+    assert helpers.report_row(new)["stage_attempts"] == 2
+
+
+def test_post_commit_dispatch_failure_keeps_changes_done(
+    mysql: str, milvus: Any, fake_models: Any, monkeypatch: Any
+) -> None:
+    """MUST-FIX 2: graph enqueue failure after the rows committed must not flip changes_status back."""
+    from consensus.changes import service as changes_service
+
+    broker = helpers.factories.broker("国信证券")
+    new, _ = _setup_report(
+        broker,
+        date(2026, 9, 10),
+        [(0, "bull", "订单饱满", 2)],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    fake_models.rerank_fn = similarity
+
+    def boom(_name: str, **_kwargs: Any) -> str:
+        raise RuntimeError("broker down")
+
+    monkeypatch.setattr(changes_service, "enqueue", boom)
+    with pytest.raises(RuntimeError):
+        changes_report.run(report_id=new)
+
+    assert helpers.report_row(new)["changes_status"] == "done"
+    assert helpers.change_count(new) == 1
+
+
+def test_unique_view_score_boundaries(mysql: str, milvus: Any, fake_models: Any) -> None:
+    """MUST-FIX 4: rerank 0.4 is not unique, 0.29 is unique (threshold is < 0.3)."""
+    own = helpers.factories.broker("国信证券")
+    other = helpers.factories.broker("中信证券")
+    _setup_report(
+        other,
+        date(2026, 8, 20),
+        [(0, "bull", "其他券商观点", 1)],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    first, (first_point,) = _setup_report(
+        own,
+        date(2026, 9, 10),
+        [(0, "bull", "第一个观点", 2)],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    fake_models.rerank_fn = lambda _q, _d: 0.4
+    changes_report.run(report_id=first)
+    assert helpers.change_rows(first)[first_point]["is_unique_view"] == 0
+
+    second, (second_point,) = _setup_report(
+        own,
+        date(2026, 9, 20),
+        [(0, "bull", "第二个观点", 2)],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    fake_models.rerank_fn = lambda _q, _d: 0.29
+    changes_report.run(report_id=second)
+    assert helpers.change_rows(second)[second_point]["is_unique_view"] == 1
+
+
+def test_unique_view_90_day_window_boundary(mysql: str, milvus: Any, fake_models: Any) -> None:
+    """MUST-FIX 4: only other-broker points within r.report_date - 90 days are compared."""
+    own = helpers.factories.broker("国信证券")
+    other = helpers.factories.broker("中信证券")
+    _setup_report(
+        other,
+        date(2026, 6, 12),  # exactly 90 days before 2026-09-10
+        [(0, "bull", "边界内观点", 1)],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    _setup_report(
+        other,
+        date(2026, 6, 11),  # 91 days before -> outside the window
+        [(0, "bull", "边界外观点", 1)],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    new, (inside_point, outside_point) = _setup_report(
+        own,
+        date(2026, 9, 10),
+        [(0, "bull", "边界内观点", 2), (1, "bull", "边界外观点", 2)],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    fake_models.rerank_fn = lambda q, d: 0.95 if q == d else 0.1
+
+    changes_report.run(report_id=new)
+    rows = helpers.change_rows(new)
+    assert rows[inside_point]["is_unique_view"] == 0
+    assert rows[outside_point]["is_unique_view"] == 1
+
+
+def test_same_broker_points_excluded_from_unique_check(
+    mysql: str, milvus: Any, fake_models: Any, fake_llm: Any
+) -> None:
+    """MUST-FIX 4: the same broker's previous point cannot make the new point non-unique."""
+    broker = helpers.factories.broker("国信证券")
+    _setup_report(
+        broker,
+        date(2026, 9, 1),
+        [(0, "bull", "完全相同的观点", 1)],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    new, (point_id,) = _setup_report(
+        broker,
+        date(2026, 9, 10),
+        [(0, "bull", "完全相同的观点", 2)],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    fake_models.rerank_fn = similarity
+    fake_llm.json_responses["argument_judge"] = {"label": "same", "reason": "同一逻辑"}
+
+    changes_report.run(report_id=new)
+    row = helpers.change_rows(new)[point_id]
+    assert row["label"] == "same"
+    assert row["is_unique_view"] == 1
+
+
+def test_successor_already_based_on_report_is_not_reenqueued(
+    mysql: str, milvus: Any, fake_models: Any, fake_llm: Any, fake_queue: Any
+) -> None:
+    """MUST-FIX 3: successor computed against this report is not re-enqueued."""
+    broker = helpers.factories.broker("国信证券")
+    first, _ = _setup_report(
+        broker,
+        date(2026, 9, 1),
+        [(0, "bull", "第一篇观点", 1)],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    second, _ = _setup_report(
+        broker,
+        date(2026, 9, 10),
+        [(0, "bull", "第二篇观点", 2)],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    fake_models.rerank_fn = similarity
+    fake_llm.json_responses["argument_judge"] = {"label": "changed", "reason": "不同逻辑"}
+
+    changes_report.run(report_id=second)
+    assert helpers.change_rows(second)
+    changes_report.run(report_id=first)
+    changes_report.run(report_id=first)
+
+    assert fake_queue.of("consensus.changes.changes_report") == []
+
+
+def test_successor_with_zero_points_is_not_reenqueued_twice(
+    mysql: str, milvus: Any, fake_models: Any, fake_queue: Any
+) -> None:
+    """MUST-FIX 3: a successor with no verified points has no rows; it must not cascade forever."""
+    broker = helpers.factories.broker("国信证券")
+    first, _ = _setup_report(
+        broker,
+        date(2026, 9, 1),
+        [],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    empty, _ = _setup_report(
+        broker,
+        date(2026, 9, 10),
+        [],
+        client=milvus,
+        fake_models=fake_models,
+    )
+    fake_models.rerank_fn = similarity
+
+    assert changes_report.run(report_id=empty) == 0
+    assert helpers.change_count(empty) == 0
+    changes_report.run(report_id=first)
+    changes_report.run(report_id=first)
+
+    assert fake_queue.of("consensus.changes.changes_report") == []

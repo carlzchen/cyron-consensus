@@ -36,6 +36,7 @@ _SCORE_QUANT = Decimal("0.000001")
 
 _REPORT_ID = re.compile(r"^[A-Z]{2}\d{8,30}$")
 _STOCK_CODE = re.compile(r"^\d{6}$")
+_KINDS = frozenset({"bull", "bear", "catalyst", "risk"})
 _PROMPT_PATH = Path(__file__).with_name("prompts") / "judge.v1.md"
 
 Row = dict[str, Any]
@@ -83,6 +84,12 @@ def _checked_stock_code(stock_code: str) -> str:
     return stock_code
 
 
+def _checked_kind(kind: str) -> str:
+    if kind not in _KINDS:
+        raise AppError(ErrorCode.VALIDATION_ERROR, f"invalid point kind: {kind}", 422)
+    return kind
+
+
 def _date_key(day: date) -> int:
     return int(day.strftime("%Y%m%d"))
 
@@ -117,7 +124,7 @@ def _rerank(query: str, candidates: list[Row]) -> list[float]:
 def _match_point(point: Row, prev_report_id: str, dense: list[float]) -> _Match:
     expression = (
         f'report_id == "{_checked_report_id(prev_report_id)}" '
-        f'and kind == "{point["kind"]}" and verified == true'
+        f'and kind == "{_checked_kind(str(point["kind"]))}" and verified == true'
     )
     candidates = _candidates(expression, dense, MATCH_TOP_K)
     scores = _rerank(str(point["text"]), candidates)
@@ -197,17 +204,29 @@ def _dropped_row(prev_point: Row, prev_report_id: str) -> Row:
 
 
 def _recompute_successor(report: Row) -> None:
-    """spec §4.10 后继重算：最近的后一篇若基准不是本篇 → pending + 投递。"""
+    """spec §4.10 后继重算：最近的后一篇若并非以本篇为基准 → pending + 投递。
+
+    判断基准用「后继的结构性上一篇是否就是本篇」+「它的变更行是否真的以本篇为 prev」，而不是只看
+    argument_changes 是否有行：没有 verified 论点的后继本来就不会有行，必须在它已经是本篇的后继时跳过，
+    否则每次重算都会级联重投。
+    """
     successor = repo.successor_report(report)
     if successor is None:
         return
-    if repo.baseline_is_report(str(successor["report_id"]), str(report["report_id"])):
+    successor_id = str(successor["report_id"])
+    current_id = str(report["report_id"])
+    structural_prev = repo.previous_report(successor)
+    if structural_prev is None or str(structural_prev["report_id"]) != current_id:
         return
-    repo.mark_pending(str(successor["report_id"]))
-    enqueue("consensus.changes.changes_report", report_id=successor["report_id"])
+    if not repo.has_verified_points(successor_id):
+        return
+    if repo.baseline_is_report(successor_id, current_id):
+        return
+    repo.mark_pending(successor_id)
+    enqueue("consensus.changes.changes_report", report_id=successor_id)
 
 
-def _run(report: Row) -> int:
+def _compute(report: Row) -> int:
     report_id = str(report["report_id"])
     prev = repo.previous_report(report)
     prev_points = repo.verified_points(str(prev["report_id"])) if prev is not None else []
@@ -238,8 +257,6 @@ def _run(report: Row) -> int:
             rows.append(row)
 
     repo.replace_changes(report_id, rows)
-    enqueue("consensus.graph.project_report", report_id=report_id)
-    _recompute_successor(report)
     return len(rows)
 
 
@@ -253,7 +270,16 @@ def changes_report(report_id: str) -> int:
     if report["status"] != "extracted" or report["index_status"] != "done":
         return 0
     try:
-        return _run(report)
+        count = _compute(report)
     except Exception:
+        # 只有比较/入库本身失败才算这个阶段失败。
         repo.mark_failed(report_id)
         raise
+    try:
+        enqueue("consensus.graph.project_report", report_id=report_id)
+        _recompute_successor(report)
+    except Exception:
+        # argument_changes 已提交、changes_status 已是 done；投递失败不能让完成的结果回退。
+        logger.exception("changes_report: post-commit dispatch failed for {}", report_id)
+        raise
+    return count

@@ -155,6 +155,15 @@ def baseline_is_report(report_id: str, prev_report_id: str) -> bool:
     return hit is not None
 
 
+def has_verified_points(report_id: str) -> bool:
+    with session_scope() as s:
+        hit = s.execute(
+            text("SELECT 1 FROM points WHERE report_id = :r AND verified = 1 LIMIT 1"),
+            {"r": report_id},
+        ).first()
+    return hit is not None
+
+
 def stock_exists(stock_code: str) -> bool:
     with session_scope() as s:
         hit = s.execute(text("SELECT 1 FROM stocks WHERE code = :code"), {"code": stock_code}).first()
