@@ -81,3 +81,12 @@
 - 机器：M1 Pro 16 GB，Docker 8 GB；共享 MySQL + Milvus 约 2 GB 常驻
 - 决定：`--parallel 12 --gate-parallel 3`（worker 自己跑测试时也会起 Redis / Mongo / MinIO 小容器，20 个并行有 OOM 风险）
 - 重新考虑：wave 1 期间 `docker stats` 显示余量充足时，wave 2/3 提高到 20
+
+### X14 · 2026-10-26 · wave 1 首次派发：worker 全部在主仓库里改文件
+- 现象：派发 5 分钟后主仓库出现 19 个修改、26 个新文件；worktree 里没有任何改动；worker 第一次读文件就用主仓库的绝对路径
+- 根因（已复现）：opencode 2.1.4 按环境变量 `$PWD` 确定项目目录，pipe.py 只设置了 `cwd=worktree`，`PWD` 继承自调度器（主仓库）。
+  对照实验：同一命令 PWD 继承 → 文件写到主仓库；PWD=worktree → 写到 worktree。另外 stdin 未关闭时 `opencode run` 会挂起
+- 处理：立即停止派发、杀掉全部 worker；主仓库改动打包到 /tmp/cc_stray_wave1.tgz 后还原（没有任何提交落到 main，reflog 干净）；
+  pipe.py 的 worker 启动和 run() 都显式设置 `PWD=<cwd>`、worker stdin 用 DEVNULL；同样修补模板 ~/PycharmProjects/agent-pipeline
+- 预防：每次派发后 3 分钟检查主仓库 `git status` 是否干净
+- 重新考虑：opencode 再次改变目录解析方式时

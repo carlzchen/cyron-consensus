@@ -63,6 +63,8 @@ def say(msg: str, tid: str | None = None) -> None:
 # ---------------------------------------------------------------- 进程与 git
 
 def run(cmd, cwd=None, check=True, timeout=None, env=None) -> subprocess.CompletedProcess:
+    if cwd is not None:  # keep $PWD consistent with cwd for tools that trust $PWD (opencode, some make recipes)
+        env = dict(env if env is not None else os.environ, PWD=str(cwd))
     proc = subprocess.run(
         cmd, cwd=cwd, env=env, timeout=timeout, text=True,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -571,7 +573,12 @@ def call_worker(ctx: Ctx, tid: str, wt: Path, message: str, session: str | None)
         f.flush()
         start = f.tell()
         try:
-            proc = subprocess.Popen(cmd, cwd=wt, stdout=f, stderr=subprocess.STDOUT, text=True)
+            # opencode resolves its project directory from $PWD, not the process cwd: without this every worker
+            # inherits the dispatcher's PWD (the main checkout) and edits main instead of its worktree (2026-10-26).
+            # stdin is closed because `opencode run` reads a piped stdin as extra input and can hang on it.
+            env = dict(os.environ, PWD=str(wt))
+            proc = subprocess.Popen(cmd, cwd=wt, env=env, stdin=subprocess.DEVNULL, stdout=f,
+                                    stderr=subprocess.STDOUT, text=True)
             code = proc.wait(timeout=ctx.timeout_s)
         except subprocess.TimeoutExpired:
             proc.kill()
