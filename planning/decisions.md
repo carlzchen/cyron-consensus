@@ -123,3 +123,7 @@
 ### X20 · 2026-10-26 · 提高 worker 并发（用户指示）
 - 用户：尽量多 worker 同时干活。决定：`--parallel` 按任务数拉满（不再限 2）；瓶颈是门禁（Docker 8 GB），所以 `--gate-parallel` 保持 2；`pipe fix` 并发最多 3（并发写 state.json 竞态用重跑兜底）
 - 剩余可并行的工作很少（只剩 T28 和修复）；可把延后的 SHOULD-FIX 整理成追加任务，让 DeepSeek 不闲着
+
+### X21 · 2026-10-27 · 最终安全审查（Sonnet）处置
+- 采纳并派发 T29：SSE token 访问日志（改 --no-access-log，不做短期 ticket，成本取舍；12h JWT 泄露风险记录在案）、QA 证据净化、fullmatch 校验、env 默认 prod、CSP 与 DOMPurify 禁 img
+- 不改：pm/admin 可看他人草稿晨报、owner 可自批——spec 设计如此（团队复核流程）；/docs 暴露——内部部署，延后
