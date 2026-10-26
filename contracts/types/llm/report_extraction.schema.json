@@ -14,7 +14,7 @@
       "type": "array", "maxItems": 10,
       "items": {"type": "object", "additionalProperties": false, "required": ["name", "sac_no"],
                 "properties": {"name": {"type": "string", "maxLength": 50},
-                               "sac_no": {"type": ["string", "null"], "pattern": "^S\\d{12}$"}}}
+                               "sac_no": {"type": ["string", "null"], "pattern": "^S\\d{13}$"}}}
     },
     "points": {
       "type": "array", "maxItems": 12,
