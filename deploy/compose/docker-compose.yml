@@ -23,6 +23,7 @@ x-app: &app
     CC_MILVUS_URI: http://milvus:19530
     CC_NEO4J_URI: bolt://neo4j:7687
     CC_MODEL_SERVER_URL: http://host.docker.internal:8101
+    FORWARDED_ALLOW_IPS: "*"  # api is reachable only via nginx; trust X-Forwarded-For so login rate limits are per client
   extra_hosts: ["host.docker.internal:host-gateway"]
   depends_on:
     mysql: {condition: service_healthy}
