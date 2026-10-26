@@ -17,3 +17,10 @@
 - 集成检查只抓到 1 个接缝问题：T09 测试硬编码 broker_id==1，共享库自增 id 不为 1（测试隔离假设）。
 - 评审：DeepSeek 评审对 9 个 PR 找到 1 个真 MUST-FIX（T15 混合财年路径漏了 <3 家券商规则）；Sonnet 对 T07 找到 3 个真问题（分隔符单次替换可绕过、1 字引文通过、回退数字未绑定指标）。规则：LLM 输出校验类代码一律让强一点的模型逐行看。
 - 并发 `pipe fix` 写 state.json 竞态（tmp 文件共用）→ 失败重跑；待 pipe.py 加锁（低优先级）。
+
+## 第 2–4 波与最终审查（2026-10-27）
+- T26 评审（Sonnet）发现 4 个真问题：审批竞态（mark_* 返回值被忽略）、校验只在 service 层、人工编辑的无编码 `##` 小节可绕过数字校验、空白 final_md。已修。教训：人工编辑路径要和 LLM 路径走同一套校验，且校验要放在不可绕过的位置。
+- T28 端到端首版断言过弱（只断言非空）。教训：e2e 必须断言具体值（一致预期的 Decimal、逐点 verified、晨报引文能解析）。
+- 最终安全审查：T29 修 SSE token 入访问日志、QA 证据净化、fullmatch 校验、env 默认 prod、CSP。其中「env 默认 prod」若不核对 compose / gen_env 会让从零 `make up` 起不来（评审抓到：minio access key 过短）——安全加固类变更必须核对部署路径。
+- converge 检查发现 T12 rebuild 测试没预置陈旧数据（T30 补）。
+- 未做：在这台机器上实跑整套 compose（Docker 8 GB 且被另一项目的 nexus 容器占用）；只验证了 compose config 与 prod 配置加载，留给 UAT。
