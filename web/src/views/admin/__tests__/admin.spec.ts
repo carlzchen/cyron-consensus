@@ -352,6 +352,18 @@ describe('admin view', () => {
     expect(wrapper.get('[data-test="job-error"]').text()).toContain('任务当前状态不可重试')
   })
 
+  it('取消任务 -> POST /jobs/{id}/cancel 并更新状态', async () => {
+    postMock.mockImplementation((() => Promise.resolve({ ...runningJob, status: 'cancelled' })) as never)
+    const wrapper = await mountAdmin()
+
+    await wrapper.get('[data-test="job-cancel-5"]').trigger('click')
+    await flushPromises()
+
+    expect(postMock).toHaveBeenCalledWith('/jobs/5/cancel')
+    expect(wrapper.get('[data-test="job-status-5"]').text()).toBe('cancelled')
+    expect(wrapper.find('[data-test="job-cancel-5"]').exists()).toBe(false)
+  })
+
   it('createJob 的 kind 下拉只含 tasks.yaml 中 admin_startable 的 7 个', async () => {
     const wrapper = await mountAdmin()
     const options = wrapper.get('[data-test="job-kind"]').findAll('option')
@@ -369,8 +381,7 @@ describe('admin view', () => {
     expect(values).not.toContain('signal_run')
   })
 
-  it('创建任务：按 kind 提交 params 并把新任务放到列表', async () => {
-    const created: Schemas['Job'] = { ...runningJob, id: 11, kind: 'ingest_incremental', status: 'queued' }
+  it('创建任务：按 kind 提交 params 并把新任务放到列表', async () => {    const created: Schemas['Job'] = { ...runningJob, id: 11, kind: 'ingest_incremental', status: 'queued' }
     postMock.mockImplementation((() => Promise.resolve(created)) as never)
     const wrapper = await mountAdmin()
 
