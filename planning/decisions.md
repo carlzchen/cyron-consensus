@@ -109,3 +109,13 @@
 - 问题：5 个 `pipe fix` 与派发门禁同时运行，约 7 个门禁各起一个 Neo4j（约 1 GB），启动超时 → web 任务门禁失败
 - 决定：Neo4j 共享（make test-infra），`neo4j` fixture 用跨进程文件锁让各 worktree 的 Neo4j 测试轮流执行（它们会清空整个库）；
   以后 `pipe fix` 串行或最多 2 个并发
+
+### X18 · 2026-10-26 · 评审分级与成本取舍（wave 1 收尾）
+- 取舍：T01、T07 用 Sonnet 逐行评审（高风险），其余用 DeepSeek 评审；T07 第二轮修复（分隔符循环剥离、引文最短 8 字、预测数字须与指标关键词同行）由我读 diff 确认而不再请 Sonnet 复审
+- 取舍：T15 的「IC/CAR 入库转 Decimal」评审意见驳回——契约类型为 number，契约优先
+- 已解决：T01 登录限流只看到代理 IP → main 上已信任 nginx X-Forwarded-For
+- 延后（SHOULD-FIX）：T14 checks.py 未知股票代码的 `##` 小节按全部事件校验数字（T26 评审时重点看）；T14 新报告事件仅来自 initiate、跨日变化比较；T01 enqueue 在提交后；T07 Mongo extraction_raw 写失败无测试
+- 重新考虑：若 T26 评审发现 edit_approve 路径数字校验有漏洞，回头修 T14
+
+### X19 · 2026-10-26 · wave 2 并行度
+- P=2、G=2（Docker 内存 8 GB，见 X17）；`pipe fix` 并发≤2（并发写 .pipeline/state.json 曾导致一次 FileNotFoundError，重跑即可）
