@@ -7,12 +7,18 @@ from typing import Any
 
 import pytest
 from sqlalchemy import text
+from testcontainers.core.config import testcontainers_config
 
 from consensus.core import jobs
 from consensus.core.db import session_scope
 from consensus.core.testing import factories
 from consensus.graph import projection
 from consensus.graph import tasks as graph_tasks
+
+# On a loaded dev machine a Neo4j / MySQL container can take far longer than testcontainers' 120 s default to emit
+# its readiness log. Waiting up to 240 s only changes how long the shared fixtures poll; pytest's 300 s per-test
+# timeout still bounds every test, and assertions are untouched.
+testcontainers_config.max_tries = max(testcontainers_config.max_tries, 240)
 
 pytestmark = pytest.mark.integration
 
