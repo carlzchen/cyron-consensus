@@ -246,6 +246,21 @@ describe('qa page', () => {
     expect(wrapper.find('[data-testid="streaming"]').exists()).toBe(false)
   })
 
+  it('unwraps a wrapped contract error and surfaces its inner message', async () => {
+    const stream = manualStream()
+    const wrapper = mountPage()
+    await setQuestion(wrapper, '内部错误测试问题')
+    await clickAsk(wrapper)
+
+    stream.handlers?.error({
+      error: { code: 'INTERNAL_ERROR', message: '服务内部错误', details: { trace: 'abc' } },
+    })
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="qa-error"]').text()).toContain('服务内部错误')
+    expect(wrapper.find('[data-testid="streaming"]').exists()).toBe(false)
+  })
+
   it('styles streamed tokens as a draft and replaces them with the sanitized done.answer', async () => {
     const stream = manualStream()
     const wrapper = mountPage()
