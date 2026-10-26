@@ -4,7 +4,10 @@ import secrets
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-pw = {k: secrets.token_hex(20) for k in ("root", "app", "owner", "minio", "neo4j", "model", "redis", "mongo")}
+pw = {
+    k: secrets.token_hex(20)
+    for k in ("root", "app", "owner", "minio", "minio_access", "neo4j", "model", "redis", "mongo")
+}
 out = []
 for line in (ROOT / ".env.example").read_text(encoding="utf-8").splitlines():
     if line.startswith("CC_MYSQL_URL="):
@@ -25,6 +28,8 @@ for line in (ROOT / ".env.example").read_text(encoding="utf-8").splitlines():
         line = f"MONGO_PASSWORD={pw['mongo']}"
     elif line.startswith("CC_MONGO_URL="):
         line = f"CC_MONGO_URL=mongodb://consensus:{pw['mongo']}@127.0.0.1:27017/?authSource=admin"
+    elif line.startswith("CC_MINIO_ACCESS_KEY="):
+        line = f"CC_MINIO_ACCESS_KEY={pw['minio_access']}"
     elif line.startswith("CC_MINIO_SECRET_KEY="):
         line = f"CC_MINIO_SECRET_KEY={pw['minio']}"
     elif line.startswith("CC_NEO4J_PASSWORD="):

@@ -34,8 +34,8 @@ UNIQUE_TOP_K = 5
 UNIQUE_WINDOW_DAYS = 90
 _SCORE_QUANT = Decimal("0.000001")
 
-_REPORT_ID = re.compile(r"^[A-Z]{2}\d{8,30}$")
-_STOCK_CODE = re.compile(r"^\d{6}$")
+_REPORT_ID = re.compile(r"[A-Z]{2}[0-9]{8,30}")
+_STOCK_CODE = re.compile(r"[0-9]{6}")
 _KINDS = frozenset({"bull", "bear", "catalyst", "risk"})
 _PROMPT_PATH = Path(__file__).with_name("prompts") / "judge.v1.md"
 
@@ -73,13 +73,13 @@ def _judge(new_point: Row, prev_point: Row) -> str:
 
 
 def _checked_report_id(report_id: str) -> str:
-    if not _REPORT_ID.match(report_id):
+    if not _REPORT_ID.fullmatch(report_id):
         raise AppError(ErrorCode.VALIDATION_ERROR, f"invalid report_id: {report_id}", 422)
     return report_id
 
 
 def _checked_stock_code(stock_code: str) -> str:
-    if not _STOCK_CODE.match(stock_code):
+    if not _STOCK_CODE.fullmatch(stock_code):
         raise AppError(ErrorCode.VALIDATION_ERROR, f"invalid stock_code: {stock_code}", 422)
     return stock_code
 

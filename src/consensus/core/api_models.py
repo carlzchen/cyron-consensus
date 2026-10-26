@@ -106,7 +106,7 @@ class Decimal(RootModel[str]):
 
 
 class StockCode(RootModel[str]):
-    root: str = Field(..., pattern="^\\d{6}$")
+    root: str = Field(..., pattern="^[0-9]{6}$")
 
 
 class Metric(RootModel[Literal["eps", "net_profit", "revenue"]]):

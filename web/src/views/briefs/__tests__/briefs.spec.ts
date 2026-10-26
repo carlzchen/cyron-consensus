@@ -381,6 +381,23 @@ describe('brief detail', () => {
     expect(body.text()).toContain('正文内容')
   })
 
+  it('edge case: DOMPurify removes img, iframe and style from markdown', async () => {
+    const wrapper = mountDetail(
+      makeBrief({
+        draft_md:
+          '# 安全\n\n<img src="http://evil.example/x.png">\n\n<iframe src="http://evil.example/"></iframe>\n\n<style>body{display:none}</style>\n\n正文内容',
+      }),
+    )
+    await flushPromises()
+
+    const body = wrapper.find('.markdown-body')
+    expect(body.find('img').exists()).toBe(false)
+    expect(body.find('iframe').exists()).toBe(false)
+    expect(body.find('style').exists()).toBe(false)
+    expect(body.html()).not.toContain('evil.example')
+    expect(body.text()).toContain('正文内容')
+  })
+
   it('renders the audit timeline', async () => {
     const wrapper = mountDetail(makeBrief())
     await flushPromises()

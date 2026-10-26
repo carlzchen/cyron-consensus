@@ -30,7 +30,7 @@ TASKS_CONTRACT = Path(__file__).resolve().parents[3] / "contracts" / "tasks.yaml
 JOB_STATUSES = ("queued", "running", "succeeded", "failed", "cancelled")
 TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_STOCK_CODE_RE = re.compile(r"^\d{6}$")
+_STOCK_CODE_RE = re.compile(r"[0-9]{6}")
 
 
 @lru_cache(maxsize=1)

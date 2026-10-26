@@ -154,12 +154,32 @@ describe('qa page', () => {
     await setQuestion(wrapper, '恶意内容测试问题')
     await clickAsk(wrapper)
 
-    stream.handlers?.token({ text: '<img src=x onerror=alert(1)>' })
+    stream.handlers?.token({ text: '恶意正文<img src=x onerror=alert(1)>' })
     await nextTick()
 
     const answer = wrapper.find('[data-testid="answer"]')
     expect(answer.html()).not.toMatch(/onerror/i)
-    expect(answer.find('img').attributes('src')).toBe('x')
+    expect(answer.find('img').exists()).toBe(false)
+    expect(answer.text()).toContain('恶意正文')
+  })
+
+  it('AC5: removes img, iframe and style tags from answer markdown', async () => {
+    const stream = manualStream()
+    const wrapper = mountPage()
+    await setQuestion(wrapper, 'Markdown 安全测试问题')
+    await clickAsk(wrapper)
+
+    stream.handlers?.token({
+      text: '<img src="http://evil.example/x.png">\n\n<iframe src="http://evil.example/"></iframe>\n\n<style>body{display:none}</style>\n\n正文保留',
+    })
+    await nextTick()
+
+    const answer = wrapper.find('[data-testid="answer"]')
+    expect(answer.find('img').exists()).toBe(false)
+    expect(answer.find('iframe').exists()).toBe(false)
+    expect(answer.find('style').exists()).toBe(false)
+    expect(answer.html()).not.toContain('evil.example')
+    expect(answer.text()).toContain('正文保留')
   })
 
   it('AC4: sends selected broker ids in the request body', async () => {

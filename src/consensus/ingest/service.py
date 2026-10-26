@@ -11,7 +11,7 @@ from decimal import Decimal
 from consensus.core.ratings import normalize_rating
 from consensus.ingest.eastmoney import EmReport
 
-STOCK_CODE_RE = re.compile(r"^\d{6}$")
+STOCK_CODE_RE = re.compile(r"[0-9]{6}")
 _COMPANY_SUFFIXES = ("股份有限公司", "有限公司", "集团", "控股", "股份")
 
 
@@ -55,7 +55,7 @@ class MappedReport:
 
 def exchange_for(code: str) -> str:
     """data-model stocks.exchange: 6/9 -> SH, 0/3 -> SZ, 4/8 -> BJ."""
-    if not STOCK_CODE_RE.match(code):
+    if not STOCK_CODE_RE.fullmatch(code):
         raise ValueError(f"invalid stock code {code!r}")
     if code[0] in "69":
         return "SH"

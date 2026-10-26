@@ -14,10 +14,17 @@ from consensus.core.types import Block
 from consensus.index import repo
 from consensus.index.chunking import Chunk, ReportMeta, chunk_document, yyyymmdd
 
-# constitution #15: validate before interpolating a report_id into a Milvus filter expression.
-REPORT_ID_RE = re.compile(r"^[A-Z]{2}\d{8,30}$")
+# constitution #15: validate before interpolating a report_id into a Milvus filter expression. ASCII only:
+# \d matches Unicode digits and a trailing newline is accepted by a `$` anchor, so use fullmatch + [0-9].
+REPORT_ID_RE = re.compile(r"[A-Z]{2}[0-9]{8,30}")
 
 CHANGES_TASK = "consensus.changes.changes_report"
+
+
+def _checked_report_id(report_id: str) -> str:
+    if not REPORT_ID_RE.fullmatch(report_id):
+        raise AppError(ErrorCode.VALIDATION_ERROR, f"invalid report_id: {report_id}", 400)
+    return report_id
 
 
 def index_report(report_id: str) -> None:
@@ -91,7 +98,7 @@ def _chunk_rows(chunks: list[Chunk]) -> list[dict[str, object]]:
 def _write_chunks(client: MilvusClient, report_id: str, rows: list[dict[str, object]]) -> None:
     """Delete-then-insert keyed by report_id, so indexing the same report twice does not duplicate chunks."""
     name = vector.chunks_name()
-    client.delete(name, filter=f'report_id == "{report_id}"')
+    client.delete(name, filter=f'report_id == "{_checked_report_id(report_id)}"')
     if rows:
         client.insert(name, rows)
 
@@ -100,7 +107,8 @@ def _write_points(client: MilvusClient, report: repo.ReportRow, points: list[rep
     """Replace the report's points. Delete first, even when there are none: a re-index whose points all became
     unverified must not leave the old verified vectors in Milvus."""
     name = vector.points_name()
-    client.delete(name, filter=f'report_id == "{report.report_id}"')
+    report_id = _checked_report_id(report.report_id)
+    client.delete(name, filter=f'report_id == "{report_id}"')
     if not points:
         return
     embeddings = get_model_client().embed([p.text for p in points])

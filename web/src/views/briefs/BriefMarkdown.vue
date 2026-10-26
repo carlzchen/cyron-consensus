@@ -37,7 +37,10 @@ const parser = new Marked({ gfm: true, breaks: true, extensions: [eventRefExtens
 
 const html = computed(() => {
   const rendered = parser.parse(props.markdown ?? '') as string
-  return DOMPurify.sanitize(rendered, { ADD_ATTR: ['data-event-id'] })
+  return DOMPurify.sanitize(rendered, {
+    ADD_ATTR: ['data-event-id'],
+    FORBID_TAGS: ['img', 'iframe', 'style'],
+  })
 })
 
 function selectEvent(eventId: string | undefined) {

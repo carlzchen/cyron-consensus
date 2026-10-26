@@ -33,7 +33,7 @@ def _check_range(date_from: date | None, date_to: date | None) -> None:
 
 @router.get("/stocks/{stock_code}/consensus", response_model=StockConsensus)
 def get_consensus(
-    stock_code: str = Path(..., pattern=r"^\d{6}$"),
+    stock_code: str = Path(..., pattern=r"^[0-9]{6}$"),
     metric: MetricName = "eps",
     asof: date | None = None,
     _user: CurrentUser = Depends(current_user),
@@ -45,7 +45,7 @@ def get_consensus(
 
 @router.get("/stocks/{stock_code}/consensus/history", response_model=ConsensusHistory)
 def get_consensus_history(
-    stock_code: str = Path(..., pattern=r"^\d{6}$"),
+    stock_code: str = Path(..., pattern=r"^[0-9]{6}$"),
     metric: MetricName = "eps",
     fiscal_year: int = Query(..., ge=2000, le=2100),
     date_from: date | None = None,
@@ -58,7 +58,7 @@ def get_consensus_history(
 
 @router.get("/stocks/{stock_code}/first-movers", response_model=list[FirstMover])
 def get_first_movers(
-    stock_code: str = Path(..., pattern=r"^\d{6}$"),
+    stock_code: str = Path(..., pattern=r"^[0-9]{6}$"),
     date_from: date | None = None,
     date_to: date | None = None,
     _user: CurrentUser = Depends(current_user),
@@ -72,7 +72,7 @@ def get_first_movers(
 @router.get("/revisions", response_model=RevisionPage)
 def list_revisions(
     scope: ScopeName = "me",
-    stock_code: str | None = Query(None, pattern=r"^\d{6}$"),
+    stock_code: str | None = Query(None, pattern=r"^[0-9]{6}$"),
     kind: Literal["eps_revision", "rating_change", "tp_change", "initiate"] | None = None,
     direction: Literal["up", "down", "flat"] | None = None,
     date_from: date | None = None,

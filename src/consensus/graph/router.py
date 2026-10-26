@@ -20,7 +20,7 @@ class Hops(IntEnum):
     TWO = 2
 
 
-_STOCK_CODE = r"^\d{6}$"
+_STOCK_CODE = r"^[0-9]{6}$"
 
 
 def _parse_relations(raw: list[str] | None) -> list[str] | None:

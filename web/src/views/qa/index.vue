@@ -42,7 +42,7 @@ const answerMarkdown = computed(() => (result.value ? result.value.answer : stre
 function renderAnswer(md: string): string {
   const linked = md.replace(/\[(\d+)\](?!\()/g, (_match, n: string) => `[${n}](#evidence-${n})`)
   const html = marked.parse(linked, { async: false }) as string
-  return DOMPurify.sanitize(html)
+  return DOMPurify.sanitize(html, { FORBID_TAGS: ['img', 'iframe', 'style'] })
 }
 const renderedAnswer = computed(() => renderAnswer(answerMarkdown.value))
 
