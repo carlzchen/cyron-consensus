@@ -218,6 +218,58 @@ def test_ac3_rebuild_matches_incremental_projection(
     assert _relates(neo4j, target="300059", relation="competitor")["evidence_count"] == 1
 
 
+def test_rebuild_clears_stale_nodes_and_edges_before_reprojecting(
+    mysql: str, neo4j: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC1 (T30): a rebuild starts from an empty graph, so data no report explains must disappear."""
+    monkeypatch.setattr(jobs.progress, "report", lambda *args, **kwargs: None)
+
+    r1, r2, *_ = _seed_supplier_reports()
+    factories.stock("300059", "东方财富")
+    factories.mention(r1, "东方财富", "300059", relation="peer")
+    _theme(r1)
+
+    # graph built the incremental way: this is what a correct rebuild must reproduce
+    assert projection.project_report(r1) is True
+    assert projection.project_report(r2) is True
+    expected = _snapshot(neo4j)
+
+    with neo4j.session() as session:
+        # a Company node that exists in no report
+        session.run(
+            "MERGE (c:Company {code: $code}) SET c.name = $name",
+            code="999999",
+            name="陈旧公司",
+        ).consume()
+        # a RELATES edge between two real companies that MySQL does not yield (the report only says supplier)
+        session.run(
+            "MATCH (a:Company {code: '000333'}), (b:Company {code: '300750'}) "
+            "CREATE (a)-[rel:RELATES {relation: 'competitor'}]->(b) "
+            "SET rel.evidence_count = 5, rel.broker_count = 5, "
+            "rel.first_seen = '2026-01-01', rel.last_seen = '2026-01-01'"
+        ).consume()
+        # an edge hanging off the stale node
+        session.run(
+            "MATCH (stale:Company {code: '999999'}), (c:Company {code: '300750'}) "
+            "CREATE (stale)-[rel:RELATES {relation: 'supplier'}]->(c) "
+            "SET rel.evidence_count = 1, rel.broker_count = 1"
+        ).consume()
+
+    assert _count(neo4j, "MATCH (c:Company {code: '999999'}) RETURN count(c)") == 1
+    assert _relates(neo4j, relation="competitor") is not None
+
+    job_id = jobs.create("graph_rebuild", {})
+    result = graph_tasks.rebuild.run(job_id)
+
+    assert result == {"reports": 2, "relates": 2, "in_themes": 1}
+    assert _count(neo4j, "MATCH (c:Company {code: '999999'}) RETURN count(c)") == 0
+    assert _count(neo4j, "MATCH (n) WHERE n.name = '陈旧公司' RETURN count(n)") == 0
+    assert _relates(neo4j, relation="competitor") is None
+    assert _count(neo4j, "MATCH ()-[r:RELATES]->() RETURN count(r)") == 2
+    # identical to projecting each report one by one, with nothing left over
+    assert _snapshot(neo4j) == expected
+
+
 # ------------------------------------------------------------------ rebuild selection
 def test_rebuild_only_projects_reports_with_done_changes(
     mysql: str, neo4j: Any, monkeypatch: pytest.MonkeyPatch
