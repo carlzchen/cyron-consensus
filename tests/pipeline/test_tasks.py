@@ -265,6 +265,23 @@ def test_download_pdf_limit_is_50mb():
     assert service.MAX_PDF_BYTES == 50 * 1024 * 1024
 
 
+def test_download_rejects_declared_oversize_content_length(mysql, minio):
+    """A Content-Length above the limit aborts before the body is read."""
+    _stock()
+    rid = "AP202610010000000054"
+    factories.report("000333", report_id=rid, report_date=date(2026, 10, 1), status="pending")
+    url = _row(rid)["pdf_url"]
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(url).mock(
+            return_value=httpx.Response(200, headers={"content-length": str(service.MAX_PDF_BYTES + 1)})
+        )
+        assert tasks.download_report.run(rid) == "download_failed"
+    row = _row(rid)
+    assert row["status"] == "download_failed"
+    assert row["attempts"] == 1
+    assert not storage.exists(storage.report_key("000333", rid))
+
+
 def test_download_report_redirect_is_failure_without_following(mysql, minio):
     """Edge: 302 is a failure and the redirect target is never fetched (follow_redirects=False)."""
     _stock()
@@ -321,6 +338,7 @@ def test_parse_report_model_unavailable_returns_to_downloaded(mysql, mongo_db, m
         report_date=date(2026, 10, 1),
         status="downloaded",
         pdf_object_key=key,
+        queued_at=utcnow(),
     )
     fake_models.parse_error = AppError(ErrorCode.MODEL_SERVER_UNAVAILABLE, "down", 503)
 
@@ -329,6 +347,7 @@ def test_parse_report_model_unavailable_returns_to_downloaded(mysql, mongo_db, m
     row = _row(rid)
     assert row["status"] == "downloaded"
     assert row["attempts"] == 0
+    assert row["queued_at"] is None
     assert mongo_db["parsed_docs"].find_one({"_id": rid}) is None
 
 

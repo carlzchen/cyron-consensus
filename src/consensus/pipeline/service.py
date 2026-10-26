@@ -89,12 +89,23 @@ def download_report(report_id: str) -> str:
         if not _allowed_pdf_url(url):
             raise ValueError(f"pdf host not allowed: {url.split('?', 1)[0][:200]}")
         _throttle()
-        response = httpx.get(url, timeout=DOWNLOAD_TIMEOUT_S, follow_redirects=False)
-        if response.status_code != 200:
-            raise ValueError(f"HTTP {response.status_code}")
-        content = response.content
-        if len(content) > MAX_PDF_BYTES:
-            raise ValueError(f"pdf too large: {len(content)} bytes")
+        with httpx.stream("GET", url, timeout=DOWNLOAD_TIMEOUT_S, follow_redirects=False) as response:
+            if response.status_code != 200:
+                raise ValueError(f"HTTP {response.status_code}")
+            declared = response.headers.get("content-length")
+            if declared is not None:
+                try:
+                    declared_size = int(declared)
+                except ValueError:
+                    declared_size = None
+                if declared_size is not None and declared_size > MAX_PDF_BYTES:
+                    raise ValueError(f"pdf too large (content-length {declared_size})")
+            buffer = bytearray()
+            for chunk in response.iter_bytes():
+                buffer.extend(chunk)
+                if len(buffer) > MAX_PDF_BYTES:
+                    raise ValueError(f"pdf too large: more than {MAX_PDF_BYTES} bytes")
+            content = bytes(buffer)
         if not content.startswith(b"%PDF"):
             raise ValueError("response is not a PDF")
     except Exception as exc:

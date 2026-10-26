@@ -41,7 +41,7 @@ def _report(report_id: str, status: str, **extra):
     [
         ("downloading", "pending", "consensus.pipeline.download_report"),
         ("parsing", "downloaded", "consensus.pipeline.parse_report"),
-        ("extracting", "parsed", "consensus.pipeline.extract_report"),
+        ("extracting", "parsed", "consensus.extract.extract_report"),
     ],
 )
 def test_sweep_falls_back_stuck_stages(mysql, fake_queue, stuck_status, fallback_status, task):
@@ -150,6 +150,26 @@ def test_sweep_requeues_pending_without_queued_at(mysql, fake_queue):
     with time_machine.travel(NOW, tick=False):
         tasks.sweep.run()
     assert fake_queue.of("consensus.pipeline.download_report") == [{"report_id": rid}]
+
+
+def test_sweep_requeue_caps_each_status_at_200(mysql, fake_queue):
+    """README: at most 200 reports per stable status are re-dispatched per sweep."""
+    _stock()
+    old = NOW - timedelta(hours=25)
+    for n in range(201):
+        factories.report(
+            "000333",
+            report_id=f"AP20261001{n:010d}",
+            report_date=date(2026, 10, 1),
+            status="pending",
+            queued_at=old,
+            updated_at=OLD,
+        )
+
+    with time_machine.travel(NOW, tick=False):
+        tasks.sweep.run()
+
+    assert len(fake_queue.of("consensus.pipeline.download_report")) == 200
 
 
 # ---------------------------------------------------------------- AC8 downstream stages

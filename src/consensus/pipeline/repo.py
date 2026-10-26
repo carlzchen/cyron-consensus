@@ -36,7 +36,7 @@ STAGE_STATES = ("pending", "done", "failed")
 STUCK_FALLBACK = {
     "downloading": ("pending", "consensus.pipeline.download_report"),
     "parsing": ("downloaded", "consensus.pipeline.parse_report"),
-    "extracting": ("parsed", "consensus.pipeline.extract_report"),
+    "extracting": ("parsed", "consensus.extract.extract_report"),
 }
 FAILED_FALLBACK = {
     "download_failed": ("pending", "consensus.pipeline.download_report"),
@@ -161,13 +161,16 @@ def mark_parsed(report_id: str, parser: str, page_count: int) -> bool:
 
 
 def mark_parse_unavailable(report_id: str, error: str) -> bool:
-    """Model server temporarily unavailable: back to downloaded, failure count untouched."""
+    """Model server temporarily unavailable: back to downloaded, failure count untouched.
+
+    queued_at is cleared so the next sweep can retry without waiting for the 24 h de-duplication window.
+    """
     now = utcnow()
     with session_scope() as s:
         n = s.execute(
             text(
-                "UPDATE reports SET status = 'downloaded', last_error = :error, updated_at = :now "
-                "WHERE report_id = :id AND status = 'parsing'"
+                "UPDATE reports SET status = 'downloaded', last_error = :error, queued_at = NULL, "
+                "updated_at = :now WHERE report_id = :id AND status = 'parsing'"
             ),
             {"id": report_id, "error": error[:1000], "now": now},
         ).rowcount  # type: ignore[attr-defined]
