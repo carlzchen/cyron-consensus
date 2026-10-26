@@ -47,7 +47,7 @@ def search_stocks(
 
 @router.get("/stocks/{stock_code}", response_model=Stock)
 def get_stock(
-    stock_code: str = Path(..., pattern=r"^\d{6}$"),
+    stock_code: str = Path(..., pattern=r"^[0-9]{6}$"),
     _user: CurrentUser = Depends(current_user),
 ) -> Stock:
     row = repo.get_stock(stock_code)

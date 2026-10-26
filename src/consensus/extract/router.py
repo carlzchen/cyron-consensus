@@ -85,7 +85,7 @@ def _dropped_point(change: dict[str, Any]) -> dict[str, Any] | None:
 
 @router.get("/reports", response_model=ReportPage)
 def list_reports(
-    stock_code: str | None = Query(None, pattern=r"^\d{6}$"),
+    stock_code: str | None = Query(None, pattern=r"^[0-9]{6}$"),
     broker_id: int | None = Query(None),
     status: ReportStatusValue | None = Query(None),
     date_from: date | None = Query(None),

@@ -80,7 +80,7 @@ def add_watchlist_item(
 @router.delete("/watchlists/{watchlist_id}/items/{stock_code}", status_code=204)
 def remove_watchlist_item(
     watchlist_id: int,
-    stock_code: str = Path(..., pattern=r"^\d{6}$"),
+    stock_code: str = Path(..., pattern=r"^[0-9]{6}$"),
     user: CurrentUser = Depends(current_user),
 ) -> Response:
     service.remove_watchlist_item(user, watchlist_id, stock_code)

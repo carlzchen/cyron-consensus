@@ -6,7 +6,10 @@ validation before values reach Milvus/storage keys, the fail-closed production d
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -14,6 +17,7 @@ import pytest
 from consensus.core.config import Settings
 from consensus.core.errors import AppError, ErrorCode
 
+ROOT = Path(__file__).resolve().parents[2]
 ROOT_FILES = {
     "dockerfile": "deploy/compose/python.Dockerfile",
     "compose": "deploy/compose/docker-compose.yml",
@@ -22,9 +26,7 @@ ROOT_FILES = {
 
 
 def _read(name: str) -> str:
-    from pathlib import Path
-
-    return (Path(__file__).resolve().parents[2] / ROOT_FILES[name]).read_text(encoding="utf-8")
+    return (ROOT / ROOT_FILES[name]).read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------- AC1: access log
@@ -108,6 +110,17 @@ def test_ac2_question_placeholders_are_not_expanded_a_second_time() -> None:
     assert user.count("唯一证据片段") == 1  # evidence was inserted once, not again through the question
 
 
+@pytest.mark.parametrize(
+    "marker",
+    ["<evidence>", "</evidence>", "<question>", "</question>", "<<<REPORT", "REPORT>>>"],
+)
+def test_ac2_each_prompt_marker_is_stripped(marker: str) -> None:
+    from consensus.search import service
+
+    assert marker not in service.sanitize_prompt_text(f"前{marker}后")
+    assert marker.lower() not in service.sanitize_prompt_text(f"前{marker.lower()}后")
+
+
 # ---------------------------------------------------------------- AC3: fullmatch validation
 @pytest.mark.parametrize("code", ["600000\n", "６０００００", "00000１", "600000 ", "600000"])
 def test_ac3_search_rejects_non_ascii_or_trailing_whitespace_stock_codes(code: str) -> None:
@@ -188,6 +201,57 @@ def test_ac3_ingest_parser_rejects_newline_and_fullwidth_identities() -> None:
         eastmoney.fetch_reports("600000\n", date(2026, 1, 1), date(2026, 2, 1))
 
 
+def test_ac3_stock_code_api_model_rejects_newline_and_fullwidth() -> None:
+    from pydantic import ValidationError
+
+    from consensus.core.api_models import StockCode
+
+    for bad in ("600000\n", "６０００００", "00000１"):
+        with pytest.raises(ValidationError):
+            StockCode(root=bad)
+    assert StockCode(root="600000").root == "600000"
+
+
+def test_ac3_changes_service_validators_reject_newline_and_fullwidth() -> None:
+    from consensus.changes import service as changes_service
+
+    for bad in ("600000\n", "６０００００", "00000１"):
+        with pytest.raises(AppError) as exc:
+            changes_service._checked_stock_code(bad)
+        assert exc.value.code == ErrorCode.VALIDATION_ERROR
+    for bad in ("AP202609101829204192\n", "AP２０２６０９１０１８２９２０４１９２"):
+        with pytest.raises(AppError) as exc:
+            changes_service._checked_report_id(bad)
+        assert exc.value.code == ErrorCode.VALIDATION_ERROR
+
+
+@pytest.fixture
+def api_client_with_user() -> Any:
+    from fastapi.testclient import TestClient
+
+    from consensus.api.app import create_app
+    from consensus.core.auth import CurrentUser, current_user
+
+    app = create_app()
+    app.dependency_overrides[current_user] = lambda: CurrentUser(id=1, username="tester", role="analyst")
+    with TestClient(app) as client:
+        yield client
+
+
+@pytest.mark.parametrize(
+    "encoded",
+    [
+        "600000%0A",
+        "%EF%BC%96%EF%BC%96%EF%BC%96%EF%BC%96%EF%BC%96%EF%BC%96",  # ６０００００
+    ],
+)
+def test_ac3_router_pattern_rejects_newline_and_fullwidth(api_client_with_user: Any, encoded: str) -> None:
+    response = api_client_with_user.get(f"/api/v1/stocks/{encoded}/unique-views")
+    assert response.status_code == 422
+    response = api_client_with_user.get("/api/v1/revisions", params={"stock_code": encoded})
+    assert response.status_code == 422
+
+
 # ---------------------------------------------------------------- AC4: prod by default
 def _strong_settings(**overrides: Any) -> dict[str, Any]:
     values: dict[str, Any] = {
@@ -229,6 +293,40 @@ def test_ac4_strong_prod_settings_start_and_dev_is_unchanged() -> None:
     assert Settings(env="test", _env_file=None).env == "test"
 
 
+def test_ac4_unset_cc_env_defaults_to_prod(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CC_ENV", raising=False)
+    settings = Settings(_env_file=None, **_strong_settings())
+    assert settings.env == "prod"
+
+
+def test_ac4_make_env_generates_a_prod_safe_minio_access_key() -> None:
+    generated = subprocess.run(
+        [sys.executable, "scripts/gen_env.py"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    values: dict[str, str] = {}
+    for line in generated.splitlines():
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.startswith("CC_") and key != "CC_ENV":
+            values[key.removeprefix("CC_").lower()] = value
+
+    settings = Settings(env="prod", _env_file=None, **values)
+    assert settings.minio_access_key != "consensus"
+    assert len(settings.minio_access_key) >= 16
+
+
+def test_ac4_compose_wires_one_minio_access_key_to_minio_milvus_and_app() -> None:
+    compose = _read("compose")
+    assert "env_file: ../../.env" in compose  # api / workers read CC_MINIO_ACCESS_KEY from .env
+    assert "MINIO_ROOT_USER: ${CC_MINIO_ACCESS_KEY}" in compose  # minio
+    assert "MINIO_ACCESS_KEY_ID: ${CC_MINIO_ACCESS_KEY}" in compose  # milvus
+
+
 # ---------------------------------------------------------------- AC5: nginx headers
 def test_ac5_nginx_sets_csp_frame_options_and_referrer_policy() -> None:
     nginx = _read("nginx")
@@ -236,5 +334,12 @@ def test_ac5_nginx_sets_csp_frame_options_and_referrer_policy() -> None:
     assert "default-src 'self'" in nginx
     assert "img-src 'self' data:" in nginx
     assert "style-src 'self' 'unsafe-inline'" in nginx
+    assert "object-src 'none'" in nginx
+    assert "frame-ancestors 'none'" in nginx
     assert 'X-Frame-Options "DENY"' in nginx
     assert 'Referrer-Policy "no-referrer"' in nginx
+    # nginx does not inherit add_header into a location that declares its own; /assets repeats them.
+    assets = nginx.split("location /assets/", 1)[1].split("}", 1)[0]
+    assert "Content-Security-Policy" in assets
+    assert 'X-Frame-Options "DENY"' in assets
+    assert 'Referrer-Policy "no-referrer"' in assets

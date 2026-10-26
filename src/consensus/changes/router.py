@@ -21,7 +21,7 @@ router = APIRouter()
     operation_id="getUniqueViews",
 )
 def get_unique_views(
-    stock_code: str = Path(..., pattern=r"^\d{6}$"),
+    stock_code: str = Path(..., pattern=r"^[0-9]{6}$"),
     days: int = Query(90, ge=1, le=365),
     _user: CurrentUser = Depends(current_user),
 ) -> list[dict]:
