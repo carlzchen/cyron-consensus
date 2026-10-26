@@ -1,11 +1,13 @@
 """consensus.index.index_report: Milvus chunks/points, status transitions and task chaining (module README)."""
 
 import json
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
+from pymongo.errors import AutoReconnect, ServerSelectionTimeoutError
 from sqlalchemy import text
 
 from consensus.core import vector
@@ -28,6 +30,27 @@ def _parsed_doc() -> dict[str, Any]:
     return json.loads(FIXTURE.read_text(encoding="utf-8"))
 
 
+_MONGO_WRITE_ATTEMPTS = 20
+_MONGO_WRITE_DELAY_S = 0.25
+
+
+def _put_parsed_doc(mongo_db: Any, rid: str) -> None:
+    """Write the parsed doc, tolerating the container's first-connection reset.
+
+    The session Mongo fixture yields as soon as the mapped port accepts connections; under several parallel worktrees
+    MongoDB can still be finishing startup, and the first write gets `Connection reset by peer`.
+    """
+    doc = {"_id": rid, **_parsed_doc()}
+    for attempt in range(1, _MONGO_WRITE_ATTEMPTS + 1):
+        try:
+            mongo_db[PARSED_DOCS].replace_one({"_id": rid}, doc, upsert=True)
+            return
+        except (AutoReconnect, ServerSelectionTimeoutError):
+            if attempt == _MONGO_WRITE_ATTEMPTS:
+                raise
+            time.sleep(_MONGO_WRITE_DELAY_S)
+
+
 def _seed(
     mongo_db: Any,
     *,
@@ -43,7 +66,7 @@ def _seed(
         report_date=date(2026, 9, 10),
         status=status,
     )
-    mongo_db[PARSED_DOCS].replace_one({"_id": rid}, {"_id": rid, **_parsed_doc()}, upsert=True)
+    _put_parsed_doc(mongo_db, rid)
     factories.point(rid, idx=0, kind="bull", text_="海外收入增长", verified=verified)
     factories.point(rid, idx=1, kind="risk", text_="原材料价格波动", verified=False)
     return rid
