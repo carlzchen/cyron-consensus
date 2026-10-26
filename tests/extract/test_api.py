@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import time
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
 import pytest
+from pymongo.errors import PyMongoError
 from sqlalchemy import text
 
 from consensus.core import storage
@@ -17,6 +19,19 @@ from consensus.core.testing import factories
 from consensus.core.timeutil import utcnow
 
 pytestmark = pytest.mark.integration
+
+
+def _wait_for_mongo(db: Any) -> None:
+    """Mongo's host port can accept TCP before it serves commands under CI load; retry the transient resets."""
+    last: PyMongoError | None = None
+    for _ in range(10):
+        try:
+            db.client.admin.command("ping")
+            return
+        except PyMongoError as exc:
+            last = exc
+            time.sleep(0.5)
+    raise AssertionError("mongo test container did not become ready") from last
 
 
 def _exec(sql: str, params: dict[str, Any]) -> None:
@@ -87,6 +102,7 @@ def _add_issue(report_id: str, field: str, issue: str, detail: str | None) -> No
 
 
 def test_get_report_assembles_every_table(api_client, mongo_db, make_user, auth_headers):
+    _wait_for_mongo(mongo_db)
     user = make_user("analyst")
     headers = auth_headers(user)
 
@@ -368,6 +384,7 @@ def test_list_reports_filters_and_paginates_newest_first(api_client, make_user, 
 
 
 def test_get_report_page_returns_page_text(api_client, mongo_db, make_user, auth_headers):
+    _wait_for_mongo(mongo_db)
     user = make_user("analyst")
     headers = auth_headers(user)
     factories.stock("000333", "美的集团")
@@ -391,6 +408,7 @@ def test_get_report_page_returns_page_text(api_client, mongo_db, make_user, auth
 
 
 def test_page_out_of_range_or_unparsed_is_page_not_found(api_client, mongo_db, make_user, auth_headers):
+    _wait_for_mongo(mongo_db)
     user = make_user("analyst")
     headers = auth_headers(user)
     factories.stock("000333", "美的集团")
