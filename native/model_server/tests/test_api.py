@@ -4,10 +4,11 @@ import asyncio
 import importlib
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -21,6 +22,22 @@ HEADERS = {"X-Model-Token": TOKEN}
 PARSED_FIXTURE = (
     Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "parsed" / "AP202609101829204192.json"
 )
+_BOUNDARY = "----T17ModelServerBoundary"
+
+
+async def _multipart_pdf(size: int, chunk_size: int = 1024 * 1024) -> AsyncIterator[bytes]:
+    """Stream a multipart PDF body so the 51 MB test does not allocate 51 MB in memory."""
+    yield (
+        f"--{_BOUNDARY}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="huge.pdf"\r\n'
+        "Content-Type: application/pdf\r\n\r\n"
+    ).encode()
+    chunk = b"\0" * chunk_size
+    remaining = size
+    while remaining > 0:
+        yield chunk[: min(chunk_size, remaining)]
+        remaining -= chunk_size
+    yield f"\r\n--{_BOUNDARY}--\r\n".encode()
 
 
 @pytest.fixture
@@ -120,15 +137,22 @@ def test_parse_returns_502_when_both_parsers_fail(client: TestClient, backend: F
     assert "both parsers failed" in response.json()["detail"]
 
 
-def test_parse_rejects_51_mb_file(client: TestClient, backend: FakeBackend) -> None:
-    payload = b"\0" * (51 * 1024 * 1024)
+def test_parse_rejects_51_mb_file(backend: FakeBackend) -> None:
+    app = create_app(settings=Settings(model_server_token=TOKEN), backend=backend)
 
-    response = client.post(
-        "/v1/parse",
-        headers=HEADERS,
-        files={"file": ("huge.pdf", payload, "application/pdf")},
-        data={"prefer": "mineru"},
-    )
+    async def post_huge_file() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.post(
+                "/v1/parse",
+                headers={
+                    **HEADERS,
+                    "Content-Type": f"multipart/form-data; boundary={_BOUNDARY}",
+                },
+                content=_multipart_pdf(51 * 1024 * 1024),
+            )
+
+    response = asyncio.run(post_huge_file())
 
     assert response.status_code == 413
     assert backend.calls == []
