@@ -197,7 +197,7 @@ make backup      # 导出 MySQL + MongoDB（down -v 之前先备份）
 以下数字来自仓库静态统计，不是覆盖率：
 
 - `grep -r "def test_" tests | wc -l` → **454** 个 Python 测试函数（参数化展开后 `make ci` 实际运行 565 个）。
-- `web/src/**/__tests__/*.spec.ts` → **108** 个 `it()` 前端用例。
+- `web/src/**/__tests__/*.spec.ts` → **110** 个 `it()` 前端用例。
 - `native/model_server/tests` 另有 **17** 个模型服务测试函数。
 - 仓库没有提交覆盖率数字；不要把它理解成行覆盖率或需求覆盖率。
 
@@ -481,7 +481,7 @@ Integration tests are marked `@pytest.mark.integration` and use testcontainers o
 These are static repository counts, not coverage:
 
 - `grep -r "def test_" tests | wc -l` → **454** Python test functions.
-- `web/src/**/__tests__/*.spec.ts` → **108** frontend `it()` cases.
+- `web/src/**/__tests__/*.spec.ts` → **110** frontend `it()` cases.
 - `native/model_server/tests` adds **17** model-server test functions.
 - No coverage number is committed; do not read these counts as line or requirement coverage.
 
