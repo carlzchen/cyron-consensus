@@ -1,10 +1,4 @@
-"""Shared helpers for the search module tests (Milvus chunks + MySQL metadata).
-
-The gate's shared MySQL/Milvus containers are used by every worker at the same time and have been killed
-mid-run under that load. Search tests therefore always start their own session-scoped containers (random
-ports, like `docs/dev-setup.md` does when CC_TEST_*_URL is unset), so the module is independent of the
-shared instances and cannot be taken down by another worker's run.
-"""
+"""Shared helpers for the search module tests (Milvus chunks + MySQL metadata)."""
 
 from __future__ import annotations
 
@@ -13,30 +7,6 @@ from datetime import date
 from typing import Any
 
 import pytest
-
-
-@pytest.fixture(scope="session")
-def mysql_url() -> Iterator[str]:
-    from testcontainers.mysql import MySqlContainer
-
-    from consensus.core.db.migrate import apply_all
-    from consensus.core.testing.fixtures import _set_env
-
-    with MySqlContainer(
-        "mysql:8.4", username="consensus", password="consensus", dbname="consensus", dialect="pymysql"
-    ) as container:
-        url = container.get_connection_url()
-        apply_all(url)
-        _set_env(CC_MYSQL_URL=url, CC_MYSQL_OWNER_URL=url)
-        yield url
-
-
-@pytest.fixture(scope="session")
-def _milvus_uri() -> Iterator[str]:
-    from testcontainers.milvus import MilvusContainer
-
-    with MilvusContainer("milvusdb/milvus:v2.5.14") as container:
-        yield f"http://{container.get_container_host_ip()}:{container.get_exposed_port(19530)}"
 
 
 @pytest.fixture
