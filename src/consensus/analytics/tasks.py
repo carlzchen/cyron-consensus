@@ -64,26 +64,46 @@ def _recompute_once(stock_code: str, start: date) -> None:
     cache.invalidate(f"consensus:{stock_code}")
 
 
+def _mark_dirty(stock_code: str) -> None:
+    """Ask the current lock holder for one more pass (also used when we ourselves must retry)."""
+    get_redis().set(DIRTY_KEY.format(code=stock_code), "1", ex=LOCK_TTL_S)
+
+
 def _consume_dirty(stock_code: str) -> bool:
     """Delete the dirty flag atomically; True when another caller asked for one more pass."""
     return bool(get_redis().delete(DIRTY_KEY.format(code=stock_code)))
 
 
+def _dirty_pending(stock_code: str) -> bool:
+    """Peek the dirty flag without deleting it (checked after the lock is released)."""
+    return bool(get_redis().exists(DIRTY_KEY.format(code=stock_code)))
+
+
 def recompute_locked(stock_code: str, start: date | None = None) -> bool:
     """Body shared by `recompute_stock` and `recompute_all`.
 
-    Returns False when another worker is already recomputing this stock (the dirty flag is set for it).
+    Returns False when another worker is already recomputing this stock and this call did not compute
+    anything (the dirty flag is set for the running worker).
     """
     begin = start or _default_start()
-    with cache.lock(f"analytics:{stock_code}", LOCK_TTL_S) as acquired:
-        if not acquired:
-            get_redis().set(DIRTY_KEY.format(code=stock_code), "1", ex=LOCK_TTL_S)
-            logger.info(f"analytics: {stock_code} is already being recomputed; marked dirty")
-            return False
-        while True:
-            _recompute_once(stock_code, begin)
-            if not _consume_dirty(stock_code):
-                return True
+    computed = False
+    while True:
+        with cache.lock(f"analytics:{stock_code}", LOCK_TTL_S) as acquired:
+            if not acquired:
+                _mark_dirty(stock_code)
+                logger.info(f"analytics: {stock_code} is already being recomputed; marked dirty")
+                return computed
+            # While we hold the lock, a caller that lost the race only sets dirty; re-run inside the lock.
+            while True:
+                _recompute_once(stock_code, begin)
+                computed = True
+                if not _consume_dirty(stock_code):
+                    break
+        # The lock is released now. A caller can have set dirty between our last consume and this release
+        # (it only fails to acquire while we hold the lock), so re-check and take the lock again instead of
+        # losing that update.
+        if not _dirty_pending(stock_code):
+            return True
 
 
 @celery_app.task(name="consensus.analytics.recompute_stock")
@@ -108,17 +128,33 @@ def recompute_all(job_id: int, start: str | None = None) -> None:
     jobs.run_job(job_id, None, body)
 
 
+def _write_today(stock_code: str, today: date, years: tuple[int, int, int]) -> int:
+    """Write (or rewrite) the snapshot of `today` for one stock; returns the number of rows."""
+    forecasts = [f for r in store.load_reports(stock_code) for f in r.forecasts]
+    rows = [s for s in compute.consensus_snapshot(forecasts, today) if s.fiscal_year in years]
+    store.replace_day_snapshots(stock_code, today, rows)
+    cache.invalidate(f"consensus:{stock_code}")
+    return len(rows)
+
+
 @celery_app.task(name="consensus.analytics.snapshot_daily")
 def snapshot_daily() -> int:
-    """Write today's snapshot for every CSI 300 stock; returns the number of rows written."""
+    """Write today's snapshot for every CSI 300 stock; returns the number of rows written.
+
+    Takes the per-stock recompute lock: when another worker is recomputing the stock we skip it (that run
+    writes today's snapshot as well) and leave the dirty flag so the holder does one more pass.
+    """
     today = today_cn()
     years = compute.fy_window(today)
     written = 0
+    skipped = 0
     for code in store.csi300_codes():
-        forecasts = [f for r in store.load_reports(code) for f in r.forecasts]
-        rows = [s for s in compute.consensus_snapshot(forecasts, today) if s.fiscal_year in years]
-        store.replace_day_snapshots(code, today, rows)
-        cache.invalidate(f"consensus:{code}")
-        written += len(rows)
-    logger.info(f"analytics: snapshot_daily wrote {written} rows for {today}")
+        with cache.lock(f"analytics:{code}", LOCK_TTL_S) as acquired:
+            if not acquired:
+                _mark_dirty(code)
+                skipped += 1
+                logger.info(f"analytics: snapshot_daily skipped {code}; a recompute holds the lock")
+                continue
+            written += _write_today(code, today, years)
+    logger.info(f"analytics: snapshot_daily wrote {written} rows for {today} (skipped {skipped})")
     return written

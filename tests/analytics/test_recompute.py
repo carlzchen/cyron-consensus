@@ -234,6 +234,59 @@ def test_no_lock_returns_without_computing_and_sets_dirty(mysql: str, redis: Any
         assert revision_rows("000333") == []
 
 
+def test_dirty_flag_set_just_before_release_triggers_another_pass(
+    mysql: str, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller can set dirty between the holder's last consume and the lock release -> lock again."""
+    from consensus.analytics import store, tasks
+    from consensus.core.cache import get_redis
+
+    with frozen_at():
+        seed_full("000333", "国信证券", date(2026, 9, 10))
+        real_replace = store.replace_stock
+        real_consume = tasks._consume_dirty
+        state: dict[str, int | None] = {"passes": 0, "flag_set_at": None}
+
+        def hook(stock_code: str, start: date, snapshots: Any, revisions: Any) -> None:
+            state["passes"] = int(state["passes"] or 0) + 1
+            real_replace(stock_code, start, snapshots, revisions)
+
+        def consume(stock_code: str) -> bool:
+            got = real_consume(stock_code)
+            if not got and state["flag_set_at"] is None:
+                # simulate a concurrent caller that lost the lock just before the release
+                get_redis().set(f"dirty:analytics:{stock_code}", "1", ex=900)
+                state["flag_set_at"] = state["passes"]
+            return got
+
+        monkeypatch.setattr(store, "replace_stock", hook)
+        monkeypatch.setattr(tasks, "_consume_dirty", consume)
+
+        assert tasks.recompute_stock.run("000333") is True
+        assert state["flag_set_at"] == 1
+        assert int(state["passes"] or 0) > 1  # a pass ran after the late flag was set
+        assert get_redis().exists("dirty:analytics:000333") == 0
+
+
+def test_snapshot_daily_skips_a_stock_while_a_recompute_holds_its_lock(mysql: str, redis: Any) -> None:
+    from consensus.analytics import tasks
+    from consensus.core import cache
+    from consensus.core.cache import get_redis
+
+    with frozen_at():
+        seed_full("000333", "国信证券", date(2026, 9, 20))
+        seed_full("000001", "中信证券", date(2026, 9, 20))
+        with cache.lock("analytics:000333", 900) as held:
+            assert held
+            assert tasks.snapshot_daily.run() == 9  # only the stock whose lock is free
+            assert get_redis().get("dirty:analytics:000333") == "1"
+
+        assert snapshot_rows("000333", TODAY) == []
+        assert len(snapshot_rows("000001", TODAY)) == 9
+        # the flag stays for the running recompute (it writes today's snapshot and consumes it)
+        assert get_redis().get("dirty:analytics:000333") == "1"
+
+
 # ------------------------------------------------------------------ window / FY1 switch
 def test_recompute_with_start_keeps_older_snapshots(mysql: str, redis: Any) -> None:
     from consensus.analytics import tasks
