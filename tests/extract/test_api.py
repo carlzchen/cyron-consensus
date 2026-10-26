@@ -101,6 +101,25 @@ def _add_issue(report_id: str, field: str, issue: str, detail: str | None) -> No
     )
 
 
+def test_em_mismatches_uses_one_percent_relative_threshold():
+    from consensus.extract.queries import em_mismatches
+
+    forecasts = [
+        {"metric": "eps", "fiscal_year": 2026, "source": "eastmoney", "value": Decimal("10")},
+        {"metric": "eps", "fiscal_year": 2026, "source": "pdf", "value": Decimal("10.10")},
+        {"metric": "eps", "fiscal_year": 2027, "source": "eastmoney", "value": Decimal("10")},
+        {"metric": "eps", "fiscal_year": 2027, "source": "pdf", "value": Decimal("10.099")},
+        {"metric": "revenue", "fiscal_year": 2026, "source": "eastmoney", "value": Decimal("100")},
+        {"metric": "revenue", "fiscal_year": 2026, "source": "pdf", "value": Decimal("101")},
+        {"metric": "eps", "fiscal_year": 2028, "source": "eastmoney", "value": Decimal("0")},
+        {"metric": "eps", "fiscal_year": 2028, "source": "pdf", "value": Decimal("0")},
+    ]
+
+    assert [(item["fiscal_year"], item["eastmoney"], item["pdf"]) for item in em_mismatches(forecasts)] == [
+        (2026, Decimal("10"), Decimal("10.10"))
+    ]
+
+
 def test_get_report_assembles_every_table(api_client, mongo_db, make_user, auth_headers):
     _wait_for_mongo(mongo_db)
     user = make_user("analyst")
