@@ -314,6 +314,32 @@ describe('admin view', () => {
     expect(getMock).not.toHaveBeenCalled()
   })
 
+  it('healthz 返回 503 时显示核心依赖不可用提示', async () => {
+    setGetRoutes({
+      ...defaultRoutes(),
+      '/healthz': () => Promise.reject(new ApiError(503, 'DEPENDENCY_UNAVAILABLE', 'core down')),
+    })
+    const wrapper = await mountAdmin()
+    expect(wrapper.get('[data-test="health-error"]').text()).toBe('核心依赖不可用（MySQL / Redis）')
+  })
+
+  it('切换任务进度时关闭上一个 EventSource，卸载时也会关闭', async () => {
+    const wrapper = await mountAdmin()
+
+    await wrapper.get('[data-test="job-progress-5"]').trigger('click')
+    const first = FakeEventSource.instances.at(-1)
+    expect(first).toBeDefined()
+
+    await wrapper.get('[data-test="job-progress-7"]').trigger('click')
+    const second = FakeEventSource.instances.at(-1)
+    expect(second).not.toBe(first)
+    expect(second).toBeDefined()
+    expect(first?.close).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+    expect(second?.close).toHaveBeenCalledTimes(1)
+  })
+
   it('重试 409 显示提示', async () => {
     postMock.mockImplementation((() =>
       Promise.reject(new ApiError(409, 'JOB_NOT_RETRYABLE', '任务当前状态不可重试'))) as never)
