@@ -1,6 +1,6 @@
 # brief：晨报（US-09）
 
-spec §4.13。LangGraph StateGraph + `langgraph.checkpoint.redis.RedisSaver`（`RedisSaver.from_conn_string(settings.redis_url)`，启动时 `setup()`），thread_id = `brief-{id}`。
+spec §4.13。LangGraph StateGraph + `langgraph.checkpoint.redis.RedisSaver`（`RedisSaver.from_conn_string(settings.redis_url)`；**每次创建 saver 实例后都要调用 `setup()`**——它初始化 key registry，幂等；漏掉会在恢复带 pending writes 的线程时 AttributeError），thread_id = `brief-{id}`。
 
 ## 流程
 `collect(代码) → rank(代码) → draft(LLM brief_draft) → verify(代码) → [不通过且 attempts < 2 → draft] → [仍不通过 → template] → review(interrupt) → publish|reject`
