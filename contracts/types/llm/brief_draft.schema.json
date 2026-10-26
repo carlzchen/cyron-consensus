@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "brief_draft",
+  "description": "spec §4.13. One entry per stock (input order); every number must come from that stock's events' facts; cite events as [e<id>]. Prompt: src/consensus/brief/prompts/draft.v1.md",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "stocks"],
+  "properties": {
+    "summary": {"type": "string", "maxLength": 600},
+    "stocks": {
+      "type": "array", "maxItems": 15,
+      "items": {"type": "object", "additionalProperties": false, "required": ["stock_code", "text", "event_ids"],
+                "properties": {"stock_code": {"type": "string", "pattern": "^\\d{6}$"},
+                               "text": {"type": "string", "minLength": 1, "maxLength": 400},
+                               "event_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1}}}
+    }
+  }
+}

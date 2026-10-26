@@ -1,8 +1,1395 @@
-# 阶段 3 由规划者（Claude）填写。worker 只读不改。
 openapi: 3.1.0
 info:
-  title: TODO
-  version: 0.1.0
-paths: {}
+  title: Cyron Consensus API
+  version: 1.0.0
+  description: |
+    Sell-side research intelligence platform. All paths are under /api/v1.
+    Conventions (planning/architecture.md §5): snake_case JSON; Decimal values are strings (`Decimal` schema);
+    dates YYYY-MM-DD; datetimes ISO 8601 UTC with Z; lists are paged as {items,total,page,size}.
+    Errors: {"error": {"code": ErrorCode, "message": str, "details": object}}.
+    `x-roles` lists the roles allowed (absent = any logged-in user). `x-module` names the owning backend module
+    (its router.py implements the operation).
+servers:
+  - url: /api/v1
+security:
+  - bearer: []
+
+paths:
+  # ------------------------------------------------------------------ accounts
+  /auth/login:
+    post:
+      operationId: login
+      x-module: accounts
+      security: []
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/LoginRequest'}}}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/TokenResponse'}}}}
+        '401': {description: INVALID_CREDENTIALS, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '403': {description: ACCOUNT_DISABLED, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '423': {description: ACCOUNT_LOCKED (5 consecutive failures -> 15 min), content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /me:
+    get:
+      operationId: getMe
+      x-module: accounts
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/Me'}}}}
+        '401': {$ref: '#/components/responses/Error'}
+  /users:
+    get:
+      operationId: listUsers
+      x-module: accounts
+      x-roles: [admin]
+      parameters: [{$ref: '#/components/parameters/page'}, {$ref: '#/components/parameters/size'}]
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/UserPage'}}}}
+        '403': {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createUser
+      x-module: accounts
+      x-roles: [admin]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/UserCreate'}}}}
+      responses:
+        '201': {description: created, content: {application/json: {schema: {$ref: '#/components/schemas/User'}}}}
+        '409': {description: USERNAME_TAKEN, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {$ref: '#/components/responses/Error'}
+  /users/{user_id}:
+    patch:
+      operationId: updateUser
+      x-module: accounts
+      x-roles: [admin]
+      parameters: [{name: user_id, in: path, required: true, schema: {type: integer}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/UserUpdate'}}}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/User'}}}}
+        '404': {description: USER_NOT_FOUND, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /watchlists/me:
+    get:
+      operationId: getMyWatchlist
+      x-module: accounts
+      description: Creates the caller's personal watchlist on first access.
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/Watchlist'}}}}
+  /watchlists/team:
+    get:
+      operationId: getTeamWatchlist
+      x-module: accounts
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/Watchlist'}}}}
+  /watchlists/{watchlist_id}/items:
+    post:
+      operationId: addWatchlistItem
+      x-module: accounts
+      description: |
+        Personal list: owner only (others -> 404 WATCHLIST_NOT_FOUND). Team list: pm/admin only (analyst -> 403).
+        Adding a stock already in the list is a no-op returning 200. Stock must be in CSI 300 (422 NOT_IN_UNIVERSE;
+        unknown code 404 STOCK_NOT_FOUND). Parse set (distinct stocks over all lists) > parse_limit -> 409.
+      parameters: [{name: watchlist_id, in: path, required: true, schema: {type: integer}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WatchlistItemAdd'}}}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/Watchlist'}}}}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {description: WATCHLIST_PARSE_LIMIT, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {description: NOT_IN_UNIVERSE, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /watchlists/{watchlist_id}/items/{stock_code}:
+    delete:
+      operationId: removeWatchlistItem
+      x-module: accounts
+      description: Same ownership rules as add. Removing a code not in the list -> 204 (idempotent).
+      parameters:
+        - {name: watchlist_id, in: path, required: true, schema: {type: integer}}
+        - {$ref: '#/components/parameters/stock_code_path'}
+      responses:
+        '204': {description: removed}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+
+  # ------------------------------------------------------------------ ingest (universe)
+  /stocks:
+    get:
+      operationId: searchStocks
+      x-module: ingest
+      description: Prefix match on code, substring match on name; CSI 300 members first, then by code.
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 20}}
+        - {name: in_csi300, in: query, schema: {type: boolean}}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/size'}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/StockPage'}}}}
+  /stocks/{stock_code}:
+    get:
+      operationId: getStock
+      x-module: ingest
+      parameters: [{$ref: '#/components/parameters/stock_code_path'}]
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/Stock'}}}}
+        '404': {description: STOCK_NOT_FOUND, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+
+  # ------------------------------------------------------------------ analytics
+  /stocks/{stock_code}/consensus:
+    get:
+      operationId: getConsensus
+      x-module: analytics
+      description: |
+        Latest snapshot for FY1..FY1+2 (spec §4.4/§4.5) as of `asof` (default today, China date) plus each broker's
+        latest report in the 90-day window. Cached in Redis 10 minutes (key includes asof).
+      parameters:
+        - {$ref: '#/components/parameters/stock_code_path'}
+        - {$ref: '#/components/parameters/metric'}
+        - {name: asof, in: query, schema: {type: string, format: date}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/StockConsensus'}}}}
+        '404': {description: STOCK_NOT_FOUND, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /stocks/{stock_code}/consensus/history:
+    get:
+      operationId: getConsensusHistory
+      x-module: analytics
+      parameters:
+        - {$ref: '#/components/parameters/stock_code_path'}
+        - {$ref: '#/components/parameters/metric'}
+        - {name: fiscal_year, in: query, required: true, schema: {type: integer, minimum: 2000, maximum: 2100}}
+        - {$ref: '#/components/parameters/date_from'}
+        - {$ref: '#/components/parameters/date_to'}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/ConsensusHistory'}}}}
+        '404': {$ref: '#/components/responses/Error'}
+        '422': {description: INVALID_DATE_RANGE (date_from > date_to), content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /stocks/{stock_code}/first-movers:
+    get:
+      operationId: getFirstMovers
+      x-module: analytics
+      description: spec §4.6 "首个变动券商" for FY1 eps, episodes inside [date_from, date_to] (default last 365 days).
+      parameters:
+        - {$ref: '#/components/parameters/stock_code_path'}
+        - {$ref: '#/components/parameters/date_from'}
+        - {$ref: '#/components/parameters/date_to'}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/FirstMover'}}}}}
+        '404': {$ref: '#/components/responses/Error'}
+  /revisions:
+    get:
+      operationId: listRevisions
+      x-module: analytics
+      description: |
+        Revision feed newest first (event_date desc, id desc). `scope=me` = caller's personal ∪ team watchlist,
+        `scope=team` = team watchlist, `scope=all` = CSI 300. stock_code overrides scope.
+      parameters:
+        - {name: scope, in: query, schema: {type: string, enum: [me, team, all], default: me}}
+        - {name: stock_code, in: query, schema: {$ref: '#/components/schemas/StockCode'}}
+        - {name: kind, in: query, schema: {$ref: '#/components/schemas/RevisionKind'}}
+        - {name: direction, in: query, schema: {type: string, enum: [up, down, flat]}}
+        - {$ref: '#/components/parameters/date_from'}
+        - {$ref: '#/components/parameters/date_to'}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/size'}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/RevisionPage'}}}}
+
+  # ------------------------------------------------------------------ extract (reports)
+  /reports:
+    get:
+      operationId: listReports
+      x-module: extract
+      description: Newest first (report_date desc, report_id desc).
+      parameters:
+        - {name: stock_code, in: query, schema: {$ref: '#/components/schemas/StockCode'}}
+        - {name: broker_id, in: query, schema: {type: integer}}
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/ReportStatus'}}
+        - {$ref: '#/components/parameters/date_from'}
+        - {$ref: '#/components/parameters/date_to'}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/size'}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/ReportPage'}}}}
+  /reports/{report_id}:
+    get:
+      operationId: getReport
+      x-module: extract
+      description: Full detail incl. extraction, argument changes (joined from argument_changes) and issues.
+      parameters: [{$ref: '#/components/parameters/report_id_path'}]
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/ReportDetail'}}}}
+        '404': {description: REPORT_NOT_FOUND, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /reports/{report_id}/pages/{page}:
+    get:
+      operationId: getReportPage
+      x-module: extract
+      parameters:
+        - {$ref: '#/components/parameters/report_id_path'}
+        - {name: page, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/PageText'}}}}
+        '404': {description: REPORT_NOT_FOUND / PAGE_NOT_FOUND, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /reports/{report_id}/pdf-url:
+    get:
+      operationId: getReportPdfUrl
+      x-module: extract
+      description: 15-minute MinIO presigned URL; `#page=N` appended when page given. No PDF stored -> 404 PDF_NOT_AVAILABLE.
+      parameters:
+        - {$ref: '#/components/parameters/report_id_path'}
+        - {name: page, in: query, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/PdfUrl'}}}}
+        '404': {$ref: '#/components/responses/Error'}
+
+  # ------------------------------------------------------------------ pipeline
+  /pipeline/status:
+    get:
+      operationId: getPipelineStatus
+      x-module: pipeline
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/PipelineStatus'}}}}
+
+  # ------------------------------------------------------------------ changes
+  /stocks/{stock_code}/unique-views:
+    get:
+      operationId: getUniqueViews
+      x-module: changes
+      parameters:
+        - {$ref: '#/components/parameters/stock_code_path'}
+        - {name: days, in: query, schema: {type: integer, minimum: 1, maximum: 365, default: 90}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/UniqueView'}}}}}
+        '404': {$ref: '#/components/responses/Error'}
+
+  # ------------------------------------------------------------------ graph
+  /graph/companies/{stock_code}:
+    get:
+      operationId: getCompanyGraph
+      x-module: graph
+      description: Company-centred subgraph (RELATES and IN_THEME edges), hops 1 or 2, at most 150 nodes (highest evidence first).
+      parameters:
+        - {$ref: '#/components/parameters/stock_code_path'}
+        - {name: hops, in: query, schema: {type: integer, enum: [1, 2], default: 1}}
+        - {name: relations, in: query, style: form, explode: false, schema: {type: array, items: {$ref: '#/components/schemas/Relation'}}}
+        - {name: min_evidence, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: include_themes, in: query, schema: {type: boolean, default: true}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/Subgraph'}}}}
+        '404': {description: GRAPH_NODE_NOT_FOUND, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /graph/companies/{stock_code}/related:
+    get:
+      operationId: getRelatedCompanies
+      x-module: graph
+      description: Direct neighbours by relation, sorted by evidence_count desc (e.g. relation=supplier = "X 的供应商").
+      parameters:
+        - {$ref: '#/components/parameters/stock_code_path'}
+        - {name: relation, in: query, required: true, schema: {$ref: '#/components/schemas/Relation'}}
+        - {name: min_evidence, in: query, schema: {type: integer, minimum: 1, default: 1}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/RelatedCompany'}}}}}
+        '404': {$ref: '#/components/responses/Error'}
+  /graph/themes:
+    get:
+      operationId: listThemes
+      x-module: graph
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/ThemeSummary'}}}}}
+  /graph/themes/{theme_code}:
+    get:
+      operationId: getTheme
+      x-module: graph
+      parameters: [{name: theme_code, in: path, required: true, schema: {type: string, maxLength: 32}}]
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/ThemeDetail'}}}}
+        '404': {description: GRAPH_NODE_NOT_FOUND, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /graph/path:
+    get:
+      operationId: getGraphPath
+      x-module: graph
+      description: Shortest undirected path over RELATES edges, max 3 hops. No path -> 200 with empty nodes/edges.
+      parameters:
+        - {name: from, in: query, required: true, schema: {$ref: '#/components/schemas/StockCode'}}
+        - {name: to, in: query, required: true, schema: {$ref: '#/components/schemas/StockCode'}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/Subgraph'}}}}
+        '404': {description: GRAPH_NODE_NOT_FOUND, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /graph/evidence:
+    get:
+      operationId: getEdgeEvidence
+      x-module: graph
+      description: Verified mentions behind a RELATES edge (read from MySQL mentions), newest first, max 50.
+      parameters:
+        - {name: from, in: query, required: true, schema: {$ref: '#/components/schemas/StockCode'}}
+        - {name: to, in: query, required: true, schema: {$ref: '#/components/schemas/StockCode'}}
+        - {name: relation, in: query, required: true, schema: {$ref: '#/components/schemas/Relation'}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Evidence'}}}}}
+
+  # ------------------------------------------------------------------ brief
+  /briefs:
+    get:
+      operationId: listBriefs
+      x-module: brief
+      description: scope=me -> caller's briefs (any status); scope=team -> published briefs of all users.
+      parameters:
+        - {name: scope, in: query, schema: {type: string, enum: [me, team], default: me}}
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/BriefStatus'}}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/size'}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/BriefPage'}}}}
+    post:
+      operationId: generateBrief
+      x-module: brief
+      description: Start a brief for the caller now (runs the LangGraph flow in a Celery task). Returns the drafting brief.
+      responses:
+        '202': {description: accepted, content: {application/json: {schema: {$ref: '#/components/schemas/BriefSummary'}}}}
+        '409': {description: BRIEF_IN_PROGRESS, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /briefs/{brief_id}:
+    get:
+      operationId: getBrief
+      x-module: brief
+      description: Owner sees any status; others only published (else 404 BRIEF_NOT_FOUND).
+      parameters: [{$ref: '#/components/parameters/brief_id_path'}]
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/BriefDetail'}}}}
+        '404': {$ref: '#/components/responses/Error'}
+  /briefs/{brief_id}/review:
+    post:
+      operationId: reviewBrief
+      x-module: brief
+      x-roles: [analyst, pm]
+      description: |
+        Resumes the interrupted LangGraph thread. Reviewer must be the owner or a pm (else 403 FORBIDDEN).
+        edit_approve requires final_md, which is number-checked against the brief's events (422
+        BRIEF_NUMBER_MISMATCH, details.numbers lists the offending numbers). Not pending -> 409 BRIEF_NOT_PENDING.
+      parameters: [{$ref: '#/components/parameters/brief_id_path'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/BriefReview'}}}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/BriefDetail'}}}}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+  /briefs/{brief_id}/audit:
+    get:
+      operationId: getBriefAudit
+      x-module: brief
+      description: Same visibility rule as getBrief.
+      parameters: [{$ref: '#/components/parameters/brief_id_path'}]
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/BriefAuditEntry'}}}}}
+        '404': {$ref: '#/components/responses/Error'}
+  /briefs/{brief_id}/export.md:
+    get:
+      operationId: exportBrief
+      x-module: brief
+      description: Published brief's final_md as text/markdown (Content-Disposition attachment). Not published or not visible -> 404 BRIEF_NOT_FOUND.
+      parameters: [{$ref: '#/components/parameters/brief_id_path'}]
+      responses:
+        '200': {description: ok, content: {text/markdown: {schema: {type: string}}}}
+        '404': {$ref: '#/components/responses/Error'}
+
+  # ------------------------------------------------------------------ search
+  /search:
+    post:
+      operationId: search
+      x-module: search
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SearchRequest'}}}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/SearchHit'}}}}}
+        '503': {description: MODEL_SERVER_UNAVAILABLE / DEPENDENCY_UNAVAILABLE, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /qa:
+    post:
+      operationId: askQuestion
+      x-module: search
+      description: |
+        Server-Sent Events (text/event-stream). Events, in order:
+          `evidence` data=QAEvidence (citations numbered 1..n),
+          `token`    data={"text": str} (many),
+          `done`     data=QAResult,
+          or `error` data=Error (then the stream ends).
+        The client uses fetch + ReadableStream (POST), not EventSource.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QARequest'}}}}
+      responses:
+        '200': {description: event stream, content: {text/event-stream: {schema: {type: string}}}}
+        '503': {$ref: '#/components/responses/Error'}
+
+  # ------------------------------------------------------------------ signals
+  /signals/runs:
+    get:
+      operationId: listSignalRuns
+      x-module: signals
+      parameters:
+        - {name: kind, in: query, schema: {$ref: '#/components/schemas/SignalKind'}}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/size'}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/SignalRunPage'}}}}
+    post:
+      operationId: startSignalRun
+      x-module: signals
+      x-roles: [pm, admin]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SignalRunCreate'}}}}
+      responses:
+        '202': {description: accepted (job), content: {application/json: {schema: {$ref: '#/components/schemas/Job'}}}}
+        '403': {$ref: '#/components/responses/Error'}
+  /signals/runs/{run_id}:
+    get:
+      operationId: getSignalRun
+      x-module: signals
+      parameters: [{name: run_id, in: path, required: true, schema: {type: integer}}]
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/SignalRun'}}}}
+        '404': {description: SIGNAL_RUN_NOT_FOUND, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+
+  # ------------------------------------------------------------------ evals
+  /evals/runs:
+    get:
+      operationId: listEvalRuns
+      x-module: evals
+      parameters:
+        - {name: suite, in: query, schema: {$ref: '#/components/schemas/EvalSuite'}}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/size'}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/EvalRunPage'}}}}
+    post:
+      operationId: startEvalRun
+      x-module: evals
+      x-roles: [admin]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EvalRunCreate'}}}}
+      responses:
+        '202': {description: accepted (job), content: {application/json: {schema: {$ref: '#/components/schemas/Job'}}}}
+        '403': {$ref: '#/components/responses/Error'}
+  /evals/runs/{run_id}:
+    get:
+      operationId: getEvalRun
+      x-module: evals
+      parameters: [{name: run_id, in: path, required: true, schema: {type: integer}}]
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/EvalRun'}}}}
+        '404': {description: EVAL_RUN_NOT_FOUND, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+
+  # ------------------------------------------------------------------ ops
+  /healthz:
+    get:
+      operationId: healthz
+      x-module: ops
+      security: []
+      description: 200 when MySQL and Redis are up (core); other components are reported but never cause non-200.
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/Health'}}}}
+        '503': {description: core dependency down, content: {application/json: {schema: {$ref: '#/components/schemas/Health'}}}}
+  /jobs:
+    get:
+      operationId: listJobs
+      x-module: ops
+      x-roles: [admin]
+      parameters:
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/JobStatus'}}
+        - {name: kind, in: query, schema: {$ref: '#/components/schemas/JobKind'}}
+        - {$ref: '#/components/parameters/page'}
+        - {$ref: '#/components/parameters/size'}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/JobPage'}}}}
+    post:
+      operationId: createJob
+      x-module: ops
+      x-roles: [admin]
+      description: |
+        Creates the job row and enqueues the matching task (contracts/tasks.yaml `job_kinds`). Only kinds marked
+        `admin_startable: true` are accepted, others -> 422 VALIDATION_ERROR.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/JobCreate'}}}}
+      responses:
+        '202': {description: accepted, content: {application/json: {schema: {$ref: '#/components/schemas/Job'}}}}
+        '422': {$ref: '#/components/responses/Error'}
+  /jobs/{job_id}:
+    get:
+      operationId: getJob
+      x-module: ops
+      x-roles: [admin]
+      parameters: [{$ref: '#/components/parameters/job_id_path'}]
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/Job'}}}}
+        '404': {description: JOB_NOT_FOUND, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /jobs/{job_id}/retry:
+    post:
+      operationId: retryJob
+      x-module: ops
+      x-roles: [admin]
+      description: failed -> queued (clears error, progress 0) and re-enqueues. Other status -> 409 JOB_NOT_RETRYABLE.
+      parameters: [{$ref: '#/components/parameters/job_id_path'}]
+      responses:
+        '202': {description: accepted, content: {application/json: {schema: {$ref: '#/components/schemas/Job'}}}}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /jobs/{job_id}/cancel:
+    post:
+      operationId: cancelJob
+      x-module: ops
+      x-roles: [admin]
+      description: queued|running -> cancelled (revokes the Celery task). Other status -> 409 JOB_NOT_CANCELLABLE.
+      parameters: [{$ref: '#/components/parameters/job_id_path'}]
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/Job'}}}}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /jobs/{job_id}/events:
+    get:
+      operationId: jobEvents
+      x-module: ops
+      x-roles: [admin]
+      description: |
+        SSE (EventSource; token via ?access_token=). First event `progress` with the current DB state, then every
+        Redis progress message as `progress` (data=JobProgress); `ping` comment every 15 s; stream ends after a
+        progress event whose status is succeeded|failed|cancelled.
+      parameters: [{$ref: '#/components/parameters/job_id_path'}]
+      responses:
+        '200': {description: event stream, content: {text/event-stream: {schema: {type: string}}}}
+        '404': {$ref: '#/components/responses/Error'}
+  /admin/storage:
+    get:
+      operationId: getStorageUsage
+      x-module: ops
+      x-roles: [admin]
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/StorageUsage'}}}}
+  /admin/unmapped-ratings:
+    get:
+      operationId: listUnmappedRatings
+      x-module: ops
+      x-roles: [admin]
+      description: Raw ratings (em_rating_raw or pdf_rating_raw) whose *_norm is NULL, with counts, most frequent first.
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/UnmappedRating'}}}}}
+
 components:
-  schemas: {}
+  securitySchemes:
+    bearer: {type: http, scheme: bearer, bearerFormat: JWT}
+
+  parameters:
+    page: {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+    size: {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+    date_from: {name: date_from, in: query, schema: {type: string, format: date}}
+    date_to: {name: date_to, in: query, schema: {type: string, format: date}}
+    metric: {name: metric, in: query, schema: {$ref: '#/components/schemas/Metric'}}
+    stock_code_path: {name: stock_code, in: path, required: true, schema: {$ref: '#/components/schemas/StockCode'}}
+    report_id_path: {name: report_id, in: path, required: true, schema: {type: string, maxLength: 32}}
+    brief_id_path: {name: brief_id, in: path, required: true, schema: {type: integer}}
+    job_id_path: {name: job_id, in: path, required: true, schema: {type: integer}}
+
+  responses:
+    Error:
+      description: error
+      content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+
+  schemas:
+    ErrorCode:
+      type: string
+      enum: [VALIDATION_ERROR, UNAUTHORIZED, INVALID_CREDENTIALS, ACCOUNT_LOCKED, ACCOUNT_DISABLED, FORBIDDEN, NOT_FOUND,
+             USER_NOT_FOUND, USERNAME_TAKEN, STOCK_NOT_FOUND, NOT_IN_UNIVERSE, WATCHLIST_NOT_FOUND, WATCHLIST_PARSE_LIMIT,
+             REPORT_NOT_FOUND, PAGE_NOT_FOUND, PDF_NOT_AVAILABLE, BRIEF_NOT_FOUND, BRIEF_NOT_PENDING, BRIEF_IN_PROGRESS,
+             BRIEF_NUMBER_MISMATCH, JOB_NOT_FOUND, JOB_NOT_RETRYABLE, JOB_NOT_CANCELLABLE, EVAL_RUN_NOT_FOUND,
+             SIGNAL_RUN_NOT_FOUND, GRAPH_NODE_NOT_FOUND, INVALID_DATE_RANGE, LLM_UNAVAILABLE, LLM_SCHEMA_INVALID,
+             MODEL_SERVER_UNAVAILABLE, DEPENDENCY_UNAVAILABLE, UPSTREAM_ERROR, CONFLICT, INTERNAL_ERROR]
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code: {$ref: '#/components/schemas/ErrorCode'}
+            message: {type: string}
+            details: {type: object, additionalProperties: true}
+    Decimal: {type: string, pattern: '^-?\d+(\.\d+)?$', description: decimal as string}
+    StockCode: {type: string, pattern: '^\d{6}$'}
+    Metric: {type: string, enum: [eps, net_profit, revenue], default: eps}
+    Role: {type: string, enum: [analyst, pm, admin]}
+    Relation: {type: string, enum: [customer, supplier, competitor, peer, partner]}
+    RevisionKind: {type: string, enum: [eps_revision, rating_change, tp_change, initiate]}
+    ReportStatus:
+      type: string
+      enum: [meta_only, pending, downloading, downloaded, parsing, parsed, extracting, extracted, download_failed,
+             parse_failed, extract_failed]
+    RatingLevel: {type: integer, minimum: 1, maximum: 5, description: 5 strong_buy .. 1 strong_sell}
+    BriefStatus: {type: string, enum: [drafting, pending_review, published, rejected, failed]}
+    JobStatus: {type: string, enum: [queued, running, succeeded, failed, cancelled]}
+    JobKind:
+      type: string
+      enum: [ingest_universe, ingest_backfill, ingest_incremental, analytics_recompute, pipeline_sweep, parse_report,
+             extract_report, index_report, changes_report, graph_rebuild, prices_sync, brief_generate, eval_run, signal_run]
+    SignalKind: {type: string, enum: [rev_mom_ic, breadth_ic, upgrade_event]}
+    EvalSuite: {type: string, enum: [extraction_eps, rating_norm, retrieval, argument_change, parser_compare]}
+    ChangeLabel: {type: string, enum: [new, same, strengthened, weakened, changed, dropped]}
+    PointKind: {type: string, enum: [bull, bear, catalyst, risk]}
+
+    # ---- accounts
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: {type: string, minLength: 1, maxLength: 64}
+        password: {type: string, minLength: 1, maxLength: 200}
+    Me:
+      type: object
+      required: [id, username, display_name, role]
+      properties:
+        id: {type: integer}
+        username: {type: string}
+        display_name: {type: string}
+        role: {$ref: '#/components/schemas/Role'}
+    TokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in, user]
+      properties:
+        access_token: {type: string}
+        token_type: {type: string, enum: [bearer]}
+        expires_in: {type: integer, description: seconds}
+        user: {$ref: '#/components/schemas/Me'}
+    User:
+      type: object
+      required: [id, username, display_name, role, is_active, locked_until, created_at]
+      properties:
+        id: {type: integer}
+        username: {type: string}
+        display_name: {type: string}
+        role: {$ref: '#/components/schemas/Role'}
+        is_active: {type: boolean}
+        locked_until: {type: [string, 'null'], format: date-time}
+        created_at: {type: string, format: date-time}
+    UserPage:
+      type: object
+      required: [items, total, page, size]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/User'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+    UserCreate:
+      type: object
+      required: [username, display_name, password, role]
+      properties:
+        username: {type: string, pattern: '^[A-Za-z0-9_.-]{3,64}$', description: stored lower-case}
+        display_name: {type: string, minLength: 1, maxLength: 100}
+        password: {type: string, minLength: 8, maxLength: 200}
+        role: {$ref: '#/components/schemas/Role'}
+    UserUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        display_name: {type: string, minLength: 1, maxLength: 100}
+        role: {$ref: '#/components/schemas/Role'}
+        is_active: {type: boolean}
+        password: {type: string, minLength: 8, maxLength: 200}
+        unlock: {type: boolean, description: true clears failed_logins and locked_until}
+    WatchlistItem:
+      type: object
+      required: [stock_code, name, added_at]
+      properties:
+        stock_code: {$ref: '#/components/schemas/StockCode'}
+        name: {type: string}
+        added_at: {type: string, format: date-time}
+    Watchlist:
+      type: object
+      required: [id, name, is_team, owner_id, items, parse_set_size, parse_limit]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        is_team: {type: boolean}
+        owner_id: {type: [integer, 'null']}
+        items: {type: array, items: {$ref: '#/components/schemas/WatchlistItem'}, description: sorted by added_at}
+        parse_set_size: {type: integer, description: distinct stocks across all watchlists}
+        parse_limit: {type: integer}
+    WatchlistItemAdd:
+      type: object
+      required: [stock_code]
+      properties:
+        stock_code: {$ref: '#/components/schemas/StockCode'}
+
+    # ---- stocks
+    Stock:
+      type: object
+      required: [code, name, exchange, industry, in_csi300, csi300_weight]
+      properties:
+        code: {$ref: '#/components/schemas/StockCode'}
+        name: {type: string}
+        exchange: {type: string, enum: [SH, SZ, BJ]}
+        industry: {type: [string, 'null']}
+        in_csi300: {type: boolean}
+        csi300_weight: {oneOf: [{$ref: '#/components/schemas/Decimal'}, {type: 'null'}]}
+    StockPage:
+      type: object
+      required: [items, total, page, size]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Stock'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+
+    # ---- analytics
+    ConsensusRow:
+      type: object
+      required: [fiscal_year, n_brokers, mean, median, std, high, low, dispersion, asof_date]
+      properties:
+        fiscal_year: {type: integer}
+        n_brokers: {type: integer}
+        mean: {$ref: '#/components/schemas/Decimal'}
+        median: {$ref: '#/components/schemas/Decimal'}
+        std: {oneOf: [{$ref: '#/components/schemas/Decimal'}, {type: 'null'}]}
+        high: {$ref: '#/components/schemas/Decimal'}
+        low: {$ref: '#/components/schemas/Decimal'}
+        dispersion: {oneOf: [{$ref: '#/components/schemas/Decimal'}, {type: 'null'}]}
+        asof_date: {type: string, format: date}
+    BrokerForecastValue:
+      type: object
+      required: [fiscal_year, value, source]
+      properties:
+        fiscal_year: {type: integer}
+        value: {$ref: '#/components/schemas/Decimal'}
+        source: {type: string, enum: [eastmoney, pdf]}
+    BrokerLatest:
+      type: object
+      required: [broker_id, broker_name, report_id, report_date, title, rating_norm, rating_raw, target_price, forecasts]
+      properties:
+        broker_id: {type: integer}
+        broker_name: {type: string}
+        report_id: {type: string}
+        report_date: {type: string, format: date}
+        title: {type: string}
+        rating_norm: {oneOf: [{$ref: '#/components/schemas/RatingLevel'}, {type: 'null'}]}
+        rating_raw: {type: [string, 'null']}
+        target_price: {oneOf: [{$ref: '#/components/schemas/Decimal'}, {type: 'null'}]}
+        forecasts:
+          type: array
+          description: this report's forecasts for the requested metric, FY1..FY1+2 where present (pdf source preferred)
+          items: {$ref: '#/components/schemas/BrokerForecastValue'}
+    StockConsensus:
+      type: object
+      required: [stock, metric, asof_date, fy1, rows, brokers]
+      properties:
+        stock: {$ref: '#/components/schemas/Stock'}
+        metric: {$ref: '#/components/schemas/Metric'}
+        asof_date: {type: string, format: date}
+        fy1: {type: integer}
+        rows: {type: array, items: {$ref: '#/components/schemas/ConsensusRow'}, description: 'FY1, FY2, FY3 (missing years omitted)'}
+        brokers: {type: array, items: {$ref: '#/components/schemas/BrokerLatest'}, description: 'sorted by report_date desc'}
+    ConsensusPoint:
+      type: object
+      required: [asof_date, n_brokers, mean, median, high, low, dispersion]
+      properties:
+        asof_date: {type: string, format: date}
+        n_brokers: {type: integer}
+        mean: {$ref: '#/components/schemas/Decimal'}
+        median: {$ref: '#/components/schemas/Decimal'}
+        high: {$ref: '#/components/schemas/Decimal'}
+        low: {$ref: '#/components/schemas/Decimal'}
+        dispersion: {oneOf: [{$ref: '#/components/schemas/Decimal'}, {type: 'null'}]}
+    ConsensusHistory:
+      type: object
+      required: [stock_code, metric, fiscal_year, points]
+      properties:
+        stock_code: {$ref: '#/components/schemas/StockCode'}
+        metric: {$ref: '#/components/schemas/Metric'}
+        fiscal_year: {type: integer}
+        points: {type: array, items: {$ref: '#/components/schemas/ConsensusPoint'}, description: ascending by date}
+    RevisionEvent:
+      type: object
+      required: [id, report_id, prev_report_id, stock_code, stock_name, broker_id, broker_name, event_date, kind, metric,
+                 fiscal_year, old_value, new_value, change_pct, direction, title]
+      properties:
+        id: {type: integer}
+        report_id: {type: string}
+        prev_report_id: {type: [string, 'null']}
+        stock_code: {$ref: '#/components/schemas/StockCode'}
+        stock_name: {type: string}
+        broker_id: {type: integer}
+        broker_name: {type: string}
+        event_date: {type: string, format: date}
+        kind: {$ref: '#/components/schemas/RevisionKind'}
+        metric: {type: string, description: "'' unless kind=eps_revision"}
+        fiscal_year: {type: integer, description: 0 unless kind=eps_revision}
+        old_value: {oneOf: [{$ref: '#/components/schemas/Decimal'}, {type: 'null'}]}
+        new_value: {oneOf: [{$ref: '#/components/schemas/Decimal'}, {type: 'null'}]}
+        change_pct: {oneOf: [{$ref: '#/components/schemas/Decimal'}, {type: 'null'}]}
+        direction: {type: string, enum: [up, down, flat]}
+        title: {type: string, description: report title}
+    RevisionPage:
+      type: object
+      required: [items, total, page, size]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/RevisionEvent'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+    FirstMover:
+      type: object
+      required: [stock_code, fiscal_year, window_start, window_end, consensus_change_pct, direction, broker_id, broker_name,
+                 report_id, event_date]
+      properties:
+        stock_code: {$ref: '#/components/schemas/StockCode'}
+        fiscal_year: {type: integer}
+        window_start: {type: string, format: date}
+        window_end: {type: string, format: date}
+        consensus_change_pct: {$ref: '#/components/schemas/Decimal'}
+        direction: {type: string, enum: [up, down]}
+        broker_id: {type: integer}
+        broker_name: {type: string}
+        report_id: {type: string}
+        event_date: {type: string, format: date}
+
+    # ---- reports
+    ReportSummary:
+      type: object
+      required: [report_id, stock_code, stock_name, broker_id, broker_name, title, report_date, rating_norm, rating_raw,
+                 target_price, status, has_pdf]
+      properties:
+        report_id: {type: string}
+        stock_code: {$ref: '#/components/schemas/StockCode'}
+        stock_name: {type: string}
+        broker_id: {type: integer}
+        broker_name: {type: string}
+        title: {type: string}
+        report_date: {type: string, format: date}
+        rating_norm: {oneOf: [{$ref: '#/components/schemas/RatingLevel'}, {type: 'null'}], description: 'COALESCE(pdf, em)'}
+        rating_raw: {type: [string, 'null'], description: 'pdf_rating_raw if present else em_rating_raw'}
+        target_price: {oneOf: [{$ref: '#/components/schemas/Decimal'}, {type: 'null'}]}
+        status: {$ref: '#/components/schemas/ReportStatus'}
+        has_pdf: {type: boolean, description: pdf_object_key is not null}
+    ReportPage:
+      type: object
+      required: [items, total, page, size]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/ReportSummary'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+    Forecast:
+      type: object
+      required: [metric, fiscal_year, value, source, method, page]
+      properties:
+        metric: {$ref: '#/components/schemas/Metric'}
+        fiscal_year: {type: integer}
+        value: {$ref: '#/components/schemas/Decimal'}
+        source: {type: string, enum: [eastmoney, pdf]}
+        method: {type: string, enum: [eastmoney, table, llm]}
+        page: {type: [integer, 'null']}
+    PointChange:
+      type: object
+      required: [label, prev_report_id, prev_point_id, prev_text, prev_quote, rerank_score, is_unique_view, baseline]
+      properties:
+        label: {$ref: '#/components/schemas/ChangeLabel'}
+        prev_report_id: {type: [string, 'null']}
+        prev_point_id: {type: [string, 'null']}
+        prev_text: {type: [string, 'null']}
+        prev_quote: {type: [string, 'null']}
+        rerank_score: {oneOf: [{$ref: '#/components/schemas/Decimal'}, {type: 'null'}]}
+        is_unique_view: {type: boolean}
+        baseline: {type: string, enum: [prev, none]}
+    PointView:
+      type: object
+      required: [point_id, kind, text, quote, page, verified, change]
+      properties:
+        point_id: {type: string}
+        kind: {$ref: '#/components/schemas/PointKind'}
+        text: {type: string}
+        quote: {type: string}
+        page: {type: integer}
+        verified: {type: boolean}
+        change: {oneOf: [{$ref: '#/components/schemas/PointChange'}, {type: 'null'}], description: null until changes_report ran}
+    DroppedPoint:
+      type: object
+      required: [prev_point_id, prev_report_id, kind, text, quote, page]
+      properties:
+        prev_point_id: {type: string}
+        prev_report_id: {type: string}
+        kind: {$ref: '#/components/schemas/PointKind'}
+        text: {type: string}
+        quote: {type: string}
+        page: {type: integer}
+    MentionView:
+      type: object
+      required: [name, linked_code, linked_name, relation, quote, page, verified]
+      properties:
+        name: {type: string}
+        linked_code: {type: [string, 'null']}
+        linked_name: {type: [string, 'null']}
+        relation: {$ref: '#/components/schemas/Relation'}
+        quote: {type: string}
+        page: {type: integer}
+        verified: {type: boolean}
+    AnalystView:
+      type: object
+      required: [name, sac_no]
+      properties:
+        name: {type: string}
+        sac_no: {type: string}
+    ThemeRef:
+      type: object
+      required: [code, name]
+      properties:
+        code: {type: string}
+        name: {type: string}
+    ExtractionIssue:
+      type: object
+      required: [field, issue, detail]
+      properties:
+        field: {type: string}
+        issue: {type: string}
+        detail: {type: [string, 'null']}
+    EpsMismatch:
+      type: object
+      required: [fiscal_year, eastmoney, pdf]
+      properties:
+        fiscal_year: {type: integer}
+        eastmoney: {$ref: '#/components/schemas/Decimal'}
+        pdf: {$ref: '#/components/schemas/Decimal'}
+    ReportDetail:
+      type: object
+      required: [report_id, stock_code, stock_name, broker_id, broker_name, title, report_date, rating_norm, rating_raw,
+                 target_price, status, has_pdf, industry, em_rating_raw, pdf_rating_raw, parser, page_count, analysts,
+                 forecasts, em_mismatches, points, dropped_points, mentions, themes, issues]
+      properties:
+        report_id: {type: string}
+        stock_code: {$ref: '#/components/schemas/StockCode'}
+        stock_name: {type: string}
+        broker_id: {type: integer}
+        broker_name: {type: string}
+        title: {type: string}
+        report_date: {type: string, format: date}
+        rating_norm: {oneOf: [{$ref: '#/components/schemas/RatingLevel'}, {type: 'null'}]}
+        rating_raw: {type: [string, 'null']}
+        target_price: {oneOf: [{$ref: '#/components/schemas/Decimal'}, {type: 'null'}]}
+        status: {$ref: '#/components/schemas/ReportStatus'}
+        has_pdf: {type: boolean}
+        industry: {type: [string, 'null']}
+        em_rating_raw: {type: [string, 'null']}
+        pdf_rating_raw: {type: [string, 'null']}
+        parser: {type: [string, 'null'], description: mineru | docling | null}
+        page_count: {type: [integer, 'null'], description: from Mongo parsed_docs; null if not parsed}
+        analysts: {type: array, items: {$ref: '#/components/schemas/AnalystView'}}
+        forecasts: {type: array, items: {$ref: '#/components/schemas/Forecast'}}
+        em_mismatches: {type: array, items: {$ref: '#/components/schemas/EpsMismatch'}, description: eps years where |pdf/em - 1| >= 1%}
+        points: {type: array, items: {$ref: '#/components/schemas/PointView'}, description: by idx}
+        dropped_points: {type: array, items: {$ref: '#/components/schemas/DroppedPoint'}}
+        mentions: {type: array, items: {$ref: '#/components/schemas/MentionView'}}
+        themes: {type: array, items: {$ref: '#/components/schemas/ThemeRef'}}
+        issues: {type: array, items: {$ref: '#/components/schemas/ExtractionIssue'}}
+    PageText:
+      type: object
+      required: [report_id, page, page_count, text]
+      properties:
+        report_id: {type: string}
+        page: {type: integer}
+        page_count: {type: integer}
+        text: {type: string}
+    PdfUrl:
+      type: object
+      required: [url, expires_in]
+      properties:
+        url: {type: string}
+        expires_in: {type: integer}
+    PipelineStatus:
+      type: object
+      required: [counts, parse_set, parse_set_size, parse_limit, window_days]
+      properties:
+        counts: {type: object, additionalProperties: {type: integer}, description: status -> report count (all statuses present, 0 if none)}
+        parse_set: {type: array, items: {$ref: '#/components/schemas/StockCode'}}
+        parse_set_size: {type: integer}
+        parse_limit: {type: integer}
+        window_days: {type: integer}
+
+    # ---- changes
+    UniqueView:
+      type: object
+      required: [point_id, report_id, broker_id, broker_name, report_date, kind, text, quote, page]
+      properties:
+        point_id: {type: string}
+        report_id: {type: string}
+        broker_id: {type: integer}
+        broker_name: {type: string}
+        report_date: {type: string, format: date}
+        kind: {$ref: '#/components/schemas/PointKind'}
+        text: {type: string}
+        quote: {type: string}
+        page: {type: integer}
+
+    # ---- graph
+    GraphNode:
+      type: object
+      required: [id, label, name, code, in_csi300]
+      properties:
+        id: {type: string, description: "'company:000333' | 'theme:ai_compute'"}
+        label: {type: string, enum: [Company, Theme]}
+        name: {type: string}
+        code: {type: [string, 'null']}
+        in_csi300: {type: [boolean, 'null']}
+    GraphEdge:
+      type: object
+      required: [source, target, relation, evidence_count, broker_count, first_seen, last_seen]
+      properties:
+        source: {type: string}
+        target: {type: string}
+        relation: {type: string, enum: [customer, supplier, competitor, peer, partner, in_theme]}
+        evidence_count: {type: integer}
+        broker_count: {type: integer, description: 0 for in_theme}
+        first_seen: {type: [string, 'null'], format: date}
+        last_seen: {type: [string, 'null'], format: date}
+    Subgraph:
+      type: object
+      required: [nodes, edges]
+      properties:
+        nodes: {type: array, items: {$ref: '#/components/schemas/GraphNode'}}
+        edges: {type: array, items: {$ref: '#/components/schemas/GraphEdge'}}
+    RelatedCompany:
+      type: object
+      required: [code, name, relation, evidence_count, broker_count, last_seen]
+      properties:
+        code: {$ref: '#/components/schemas/StockCode'}
+        name: {type: string}
+        relation: {$ref: '#/components/schemas/Relation'}
+        evidence_count: {type: integer}
+        broker_count: {type: integer}
+        last_seen: {type: string, format: date}
+    ThemeSummary:
+      type: object
+      required: [code, name, company_count, evidence_count]
+      properties:
+        code: {type: string}
+        name: {type: string}
+        company_count: {type: integer}
+        evidence_count: {type: integer}
+    ThemeCompany:
+      type: object
+      required: [code, name, evidence_count, last_seen]
+      properties:
+        code: {$ref: '#/components/schemas/StockCode'}
+        name: {type: string}
+        evidence_count: {type: integer}
+        last_seen: {type: string, format: date}
+    ThemeDetail:
+      type: object
+      required: [code, name, companies]
+      properties:
+        code: {type: string}
+        name: {type: string}
+        companies: {type: array, items: {$ref: '#/components/schemas/ThemeCompany'}}
+    Evidence:
+      type: object
+      required: [report_id, report_date, broker_name, relation, quote, page]
+      properties:
+        report_id: {type: string}
+        report_date: {type: string, format: date}
+        broker_name: {type: string}
+        relation: {$ref: '#/components/schemas/Relation'}
+        quote: {type: string}
+        page: {type: integer}
+
+    # ---- brief
+    BriefSummary:
+      type: object
+      required: [id, user_id, username, status, window_start, window_end, created_at, reviewed_at, reviewer_username, used_fallback]
+      properties:
+        id: {type: integer}
+        user_id: {type: integer}
+        username: {type: string}
+        status: {$ref: '#/components/schemas/BriefStatus'}
+        window_start: {type: string, format: date-time}
+        window_end: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        reviewed_at: {type: [string, 'null'], format: date-time}
+        reviewer_username: {type: [string, 'null']}
+        used_fallback: {type: boolean}
+    BriefEvent:
+      type: object
+      required: [event_id, stock_code, stock_name, kind, score, report_id, page, facts]
+      properties:
+        event_id: {type: string, description: "stable id 'e1', 'e2', ... within the brief"}
+        stock_code: {$ref: '#/components/schemas/StockCode'}
+        stock_name: {type: string}
+        kind:
+          type: string
+          enum: [rating_change, consensus_change, tp_change, eps_revision, unique_view, point_new, point_dropped,
+                 new_relation, new_report]
+        score: {type: integer}
+        report_id: {type: [string, 'null']}
+        page: {type: [integer, 'null']}
+        facts: {type: object, additionalProperties: true, description: 'numbers as Decimal strings; every number the draft may use'}
+    BriefVerification:
+      type: object
+      required: [ok, unverified_numbers, bad_citations, attempts]
+      properties:
+        ok: {type: boolean}
+        unverified_numbers: {type: array, items: {type: string}}
+        bad_citations: {type: array, items: {type: string}}
+        attempts: {type: integer}
+    BriefDetail:
+      type: object
+      required: [id, user_id, username, status, window_start, window_end, created_at, reviewed_at, reviewer_username,
+                 used_fallback, draft_md, final_md, events, verification, error]
+      properties:
+        id: {type: integer}
+        user_id: {type: integer}
+        username: {type: string}
+        status: {$ref: '#/components/schemas/BriefStatus'}
+        window_start: {type: string, format: date-time}
+        window_end: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        reviewed_at: {type: [string, 'null'], format: date-time}
+        reviewer_username: {type: [string, 'null']}
+        used_fallback: {type: boolean}
+        draft_md: {type: [string, 'null']}
+        final_md: {type: [string, 'null']}
+        events: {type: array, items: {$ref: '#/components/schemas/BriefEvent'}}
+        verification: {oneOf: [{$ref: '#/components/schemas/BriefVerification'}, {type: 'null'}]}
+        error: {type: [string, 'null']}
+    BriefPage:
+      type: object
+      required: [items, total, page, size]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/BriefSummary'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+    BriefReview:
+      type: object
+      required: [action]
+      properties:
+        action: {type: string, enum: [approve, edit_approve, reject]}
+        final_md: {type: string, maxLength: 50000}
+        comment: {type: string, maxLength: 1000}
+    BriefAuditEntry:
+      type: object
+      required: [id, actor_username, action, comment, occurred_at, before_md, after_md]
+      properties:
+        id: {type: integer}
+        actor_username: {type: [string, 'null'], description: null = system}
+        action: {type: string, enum: [generate, edit, approve, reject, fail]}
+        comment: {type: [string, 'null']}
+        occurred_at: {type: string, format: date-time}
+        before_md: {type: [string, 'null']}
+        after_md: {type: [string, 'null']}
+
+    # ---- search
+    SearchRequest:
+      type: object
+      required: [query]
+      properties:
+        query: {type: string, minLength: 1, maxLength: 500}
+        top_k: {type: integer, minimum: 1, maximum: 50, default: 10}
+        mode: {type: string, enum: [dense, sparse, bm25, hybrid, hybrid_rerank], default: hybrid_rerank}
+        stock_codes: {type: array, items: {$ref: '#/components/schemas/StockCode'}, maxItems: 60}
+        broker_ids: {type: array, items: {type: integer}, maxItems: 50}
+        date_from: {type: string, format: date}
+        date_to: {type: string, format: date}
+    SearchHit:
+      type: object
+      required: [chunk_id, report_id, stock_code, broker_id, broker_name, report_date, page_start, page_end, text, score, rerank_score]
+      properties:
+        chunk_id: {type: string}
+        report_id: {type: string}
+        stock_code: {$ref: '#/components/schemas/StockCode'}
+        broker_id: {type: integer}
+        broker_name: {type: string}
+        report_date: {type: string, format: date}
+        page_start: {type: integer}
+        page_end: {type: integer}
+        text: {type: string}
+        score: {type: number, description: retrieval score (RRF for hybrid)}
+        rerank_score: {type: [number, 'null']}
+    QARequest:
+      type: object
+      required: [question]
+      properties:
+        question: {type: string, minLength: 3, maxLength: 500}
+        stock_codes: {type: array, items: {$ref: '#/components/schemas/StockCode'}, maxItems: 60}
+        broker_ids: {type: array, items: {type: integer}, maxItems: 50}
+        date_from: {type: string, format: date}
+        date_to: {type: string, format: date}
+    Citation:
+      type: object
+      required: [n, report_id, page, stock_code, broker_name, report_date, title, snippet]
+      properties:
+        n: {type: integer}
+        report_id: {type: string}
+        page: {type: integer}
+        stock_code: {$ref: '#/components/schemas/StockCode'}
+        broker_name: {type: string}
+        report_date: {type: string, format: date}
+        title: {type: string}
+        snippet: {type: string, maxLength: 400}
+    QAEvidence:
+      type: object
+      required: [citations]
+      properties:
+        citations: {type: array, items: {$ref: '#/components/schemas/Citation'}}
+    QAResult:
+      type: object
+      required: [answer, citations, verified, issues, fallback]
+      properties:
+        answer: {type: string, description: 'markdown; citations as [n] referring to Citation.n'}
+        citations: {type: array, items: {$ref: '#/components/schemas/Citation'}}
+        verified: {type: boolean}
+        issues: {type: array, items: {type: string}}
+        fallback: {type: boolean, description: true = could not produce a verified answer; answer explains and evidence is listed}
+
+    # ---- signals / evals
+    SignalRunCreate:
+      type: object
+      required: [kind]
+      properties:
+        kind: {$ref: '#/components/schemas/SignalKind'}
+        date_from: {type: string, format: date}
+        date_to: {type: string, format: date}
+    SignalMonth:
+      type: object
+      required: [month, ic, n]
+      properties:
+        month: {type: string, description: YYYY-MM}
+        ic: {type: number}
+        n: {type: integer}
+    SignalQuintile:
+      type: object
+      required: [q, mean_ret]
+      properties:
+        q: {type: integer}
+        mean_ret: {type: number}
+    SignalCarPoint:
+      type: object
+      required: [day, mean, t]
+      properties:
+        day: {type: integer}
+        mean: {type: number}
+        t: {type: number}
+    SignalResult:
+      type: object
+      required: [caveats]
+      description: IC kinds fill months/ic_*/icir/t_stat/quintiles; upgrade_event fills n_events/car/car20_*.
+      properties:
+        months: {type: array, items: {$ref: '#/components/schemas/SignalMonth'}}
+        ic_mean: {type: number}
+        ic_std: {type: number}
+        icir: {type: number}
+        t_stat: {type: number}
+        quintiles: {type: array, items: {$ref: '#/components/schemas/SignalQuintile'}}
+        n_events: {type: integer}
+        car: {type: array, items: {$ref: '#/components/schemas/SignalCarPoint'}}
+        car20_mean: {type: number}
+        car20_t: {type: number}
+        caveats: {type: array, items: {type: string}}
+    SignalRun:
+      type: object
+      required: [id, kind, params, result, created_at]
+      properties:
+        id: {type: integer}
+        kind: {$ref: '#/components/schemas/SignalKind'}
+        params: {type: object, additionalProperties: true}
+        result: {$ref: '#/components/schemas/SignalResult'}
+        created_at: {type: string, format: date-time}
+    SignalRunPage:
+      type: object
+      required: [items, total, page, size]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/SignalRun'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+    EvalRunCreate:
+      type: object
+      required: [suite]
+      properties:
+        suite: {$ref: '#/components/schemas/EvalSuite'}
+        limit: {type: integer, minimum: 1, maximum: 5000, description: max samples (suite default if absent)}
+    EvalRun:
+      type: object
+      required: [id, suite, params, metrics, created_at]
+      properties:
+        id: {type: integer}
+        suite: {$ref: '#/components/schemas/EvalSuite'}
+        params: {type: object, additionalProperties: true}
+        metrics: {type: object, additionalProperties: true, description: 'shape per suite in src/consensus/evals/README.md'}
+        created_at: {type: string, format: date-time}
+    EvalRunPage:
+      type: object
+      required: [items, total, page, size]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/EvalRun'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+
+    # ---- ops
+    JobCreate:
+      type: object
+      required: [kind]
+      properties:
+        kind: {$ref: '#/components/schemas/JobKind'}
+        params: {type: object, additionalProperties: true, default: {}}
+    Job:
+      type: object
+      required: [id, kind, params, status, progress, message, result, error, created_by, created_at, started_at, finished_at]
+      properties:
+        id: {type: integer}
+        kind: {$ref: '#/components/schemas/JobKind'}
+        params: {type: object, additionalProperties: true}
+        status: {$ref: '#/components/schemas/JobStatus'}
+        progress: {type: integer}
+        message: {type: [string, 'null']}
+        result: {type: [object, 'null'], additionalProperties: true}
+        error: {type: [string, 'null']}
+        created_by: {type: [integer, 'null']}
+        created_at: {type: string, format: date-time}
+        started_at: {type: [string, 'null'], format: date-time}
+        finished_at: {type: [string, 'null'], format: date-time}
+    JobPage:
+      type: object
+      required: [items, total, page, size]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Job'}}
+        total: {type: integer}
+        page: {type: integer}
+        size: {type: integer}
+    JobProgress:
+      type: object
+      required: [job_id, progress, message, status]
+      properties:
+        job_id: {type: integer}
+        progress: {type: integer}
+        message: {type: string}
+        status: {$ref: '#/components/schemas/JobStatus'}
+    ComponentHealth:
+      type: object
+      required: [ok, detail]
+      properties:
+        ok: {type: boolean}
+        detail: {type: [string, 'null']}
+    HealthComponents:
+      type: object
+      required: [mysql, redis, mongo, minio, milvus, neo4j, model_server, llm]
+      properties:
+        mysql: {$ref: '#/components/schemas/ComponentHealth'}
+        redis: {$ref: '#/components/schemas/ComponentHealth'}
+        mongo: {$ref: '#/components/schemas/ComponentHealth'}
+        minio: {$ref: '#/components/schemas/ComponentHealth'}
+        milvus: {$ref: '#/components/schemas/ComponentHealth'}
+        neo4j: {$ref: '#/components/schemas/ComponentHealth'}
+        model_server: {$ref: '#/components/schemas/ComponentHealth'}
+        llm: {$ref: '#/components/schemas/ComponentHealth'}
+    Health:
+      type: object
+      required: [ok, components]
+      properties:
+        ok: {type: boolean}
+        components: {$ref: '#/components/schemas/HealthComponents'}
+    StorageUsage:
+      type: object
+      required: [minio_bytes, minio_objects, mongo_bytes, mysql_bytes, milvus_rows, disk_free_bytes]
+      properties:
+        minio_bytes: {type: integer}
+        minio_objects: {type: integer}
+        mongo_bytes: {type: integer}
+        mysql_bytes: {type: integer}
+        milvus_rows: {type: object, additionalProperties: {type: integer}}
+        disk_free_bytes: {type: integer}
+    UnmappedRating:
+      type: object
+      required: [raw, source, count, example_report_id]
+      properties:
+        raw: {type: string}
+        source: {type: string, enum: [eastmoney, pdf]}
+        count: {type: integer}
+        example_report_id: {type: string}

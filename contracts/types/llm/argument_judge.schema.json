@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "argument_judge",
+  "description": "spec §4.10: compare a new point with its best-matching previous point by the same broker. Prompt: src/consensus/changes/prompts/judge.v1.md",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["label", "reason"],
+  "properties": {
+    "label": {"enum": ["same", "strengthened", "weakened", "changed"]},
+    "reason": {"type": "string", "maxLength": 200}
+  }
+}

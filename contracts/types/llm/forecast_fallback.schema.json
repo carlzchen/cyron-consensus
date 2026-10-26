@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "forecast_fallback",
+  "description": "LLM fallback when the code table parser finds no forecast table (spec §4.8 step 2). Values exactly as printed; unit as printed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["forecasts"],
+  "properties": {
+    "forecasts": {
+      "type": "array", "maxItems": 15,
+      "items": {"type": "object", "additionalProperties": false,
+                "required": ["metric", "fiscal_year", "value", "unit", "page"],
+                "properties": {"metric": {"enum": ["eps", "net_profit", "revenue"]},
+                               "fiscal_year": {"type": "integer", "minimum": 2000, "maximum": 2100},
+                               "value": {"type": "string", "pattern": "^-?\\d+(\\.\\d+)?$"},
+                               "unit": {"enum": ["元", "元/股", "万元", "百万元", "亿元"]},
+                               "page": {"type": "integer", "minimum": 1}}}
+    }
+  }
+}

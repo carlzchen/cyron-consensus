@@ -1,0 +1,40 @@
+# Celery task contract (planning/architecture.md §3). Enqueue with consensus.core.tasks.enqueue(name, **kwargs).
+# Every task is idempotent. `job` = the task receives job_id and must drive core.jobs (start/progress/succeed/fail).
+version: 1
+tasks:
+  consensus.ingest.universe_sync:        {module: ingest,    kwargs: {job_id: "int?"},                       job: optional, by: [ops createJob, ingest.backfill]}
+  consensus.ingest.backfill:             {module: ingest,    kwargs: {job_id: "int", start: "YYYY-MM-DD?", stock_codes: "list[str]?"}, job: required, by: [ops createJob]}
+  consensus.ingest.incremental:          {module: ingest,    kwargs: {job_id: "int?", days: "int=7"},         job: optional, by: [beat 07:30/19:30, ops createJob]}
+  consensus.ingest.prices_sync:          {module: ingest,    kwargs: {job_id: "int?", start: "YYYY-MM-DD?"},  job: optional, by: [beat 19:45, ops createJob]}
+  consensus.analytics.recompute_stock:   {module: analytics, kwargs: {stock_code: "str", start: "YYYY-MM-DD?"}, job: none, by: [ingest.backfill, ingest.incremental, extract.extract_report]}
+  consensus.analytics.recompute_all:     {module: analytics, kwargs: {job_id: "int", start: "YYYY-MM-DD?"},  job: required, by: [ops createJob]}
+  consensus.pipeline.enqueue_pending:    {module: pipeline,  kwargs: {},                                    job: none, by: [ingest.incremental, ingest.backfill, accounts addWatchlistItem]}
+  consensus.pipeline.download_report:    {module: pipeline,  kwargs: {report_id: "str"},                      job: none, by: [pipeline.enqueue_pending, pipeline.sweep]}
+  consensus.pipeline.parse_report:       {module: pipeline,  kwargs: {report_id: "str"},                      job: none, queue: parse, by: [pipeline.download_report, pipeline.sweep]}
+  consensus.pipeline.sweep:              {module: pipeline,  kwargs: {job_id: "int?"},                        job: optional, by: [beat */10min, ops createJob]}
+  consensus.extract.extract_report:      {module: extract,   kwargs: {report_id: "str"},                      job: none, by: [pipeline.parse_report, pipeline.sweep]}
+  consensus.index.index_report:          {module: index,     kwargs: {report_id: "str"},                      job: none, by: [extract.extract_report]}
+  consensus.changes.changes_report:      {module: changes,   kwargs: {report_id: "str"},                      job: none, by: [index.index_report]}
+  consensus.graph.project_report:        {module: graph,     kwargs: {report_id: "str"},                      job: none, by: [changes.changes_report]}
+  consensus.graph.rebuild:               {module: graph,     kwargs: {job_id: "int"},                         job: required, by: [ops createJob]}
+  consensus.brief.generate_all:          {module: brief,     kwargs: {},                                    job: none, by: [beat 07:45 mon-fri]}
+  consensus.brief.generate_for_user:     {module: brief,     kwargs: {brief_id: "int"},                       job: none, by: [brief generateBrief, brief.generate_all]}
+  consensus.signals.run:                 {module: signals,   kwargs: {job_id: "int", kind: "str", date_from: "str?", date_to: "str?"}, job: required, by: [signals startSignalRun]}
+  consensus.evals.run:                   {module: evals,     kwargs: {job_id: "int", suite: "str", limit: "int?"}, job: required, by: [evals startEvalRun]}
+
+# JobKind -> task used by ops createJob / retryJob. params are passed as kwargs together with job_id.
+job_kinds:
+  ingest_universe:     {task: consensus.ingest.universe_sync,      admin_startable: true}
+  ingest_backfill:     {task: consensus.ingest.backfill,           admin_startable: true}
+  ingest_incremental:  {task: consensus.ingest.incremental,        admin_startable: true}
+  prices_sync:         {task: consensus.ingest.prices_sync,        admin_startable: true}
+  analytics_recompute: {task: consensus.analytics.recompute_all,   admin_startable: true}
+  pipeline_sweep:      {task: consensus.pipeline.sweep,            admin_startable: true}
+  graph_rebuild:       {task: consensus.graph.rebuild,             admin_startable: true}
+  signal_run:          {task: consensus.signals.run,               admin_startable: false}
+  eval_run:            {task: consensus.evals.run,                 admin_startable: false}
+  parse_report:        {task: consensus.pipeline.parse_report,     admin_startable: false}
+  extract_report:      {task: consensus.extract.extract_report,    admin_startable: false}
+  index_report:        {task: consensus.index.index_report,        admin_startable: false}
+  changes_report:      {task: consensus.changes.changes_report,    admin_startable: false}
+  brief_generate:      {task: consensus.brief.generate_for_user,   admin_startable: false}

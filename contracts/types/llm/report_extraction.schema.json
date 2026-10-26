@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "report_extraction",
+  "description": "spec §4.8 step 3. Prompt: src/consensus/extract/prompts/extract.v1.md. Pages are 1-based. quote = verbatim text from that page (<= 200 chars). themes must be codes from contracts/rulesets/themes.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["rating_raw", "rating_page", "target_price", "target_price_page", "analysts", "points", "mentions", "themes"],
+  "properties": {
+    "rating_raw": {"type": ["string", "null"], "maxLength": 20},
+    "rating_page": {"type": ["integer", "null"], "minimum": 1},
+    "target_price": {"type": ["string", "null"], "pattern": "^\\d+(\\.\\d+)?$", "description": "yuan per share, as printed"},
+    "target_price_page": {"type": ["integer", "null"], "minimum": 1},
+    "analysts": {
+      "type": "array", "maxItems": 10,
+      "items": {"type": "object", "additionalProperties": false, "required": ["name", "sac_no"],
+                "properties": {"name": {"type": "string", "maxLength": 50},
+                               "sac_no": {"type": ["string", "null"], "pattern": "^S\\d{12}$"}}}
+    },
+    "points": {
+      "type": "array", "maxItems": 12,
+      "items": {"type": "object", "additionalProperties": false, "required": ["kind", "text", "quote", "page"],
+                "properties": {"kind": {"enum": ["bull", "bear", "catalyst", "risk"]},
+                               "text": {"type": "string", "minLength": 1, "maxLength": 120},
+                               "quote": {"type": "string", "minLength": 1, "maxLength": 200},
+                               "page": {"type": "integer", "minimum": 1}}}
+    },
+    "mentions": {
+      "type": "array", "maxItems": 30,
+      "items": {"type": "object", "additionalProperties": false, "required": ["name", "relation", "quote", "page"],
+                "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 100},
+                               "relation": {"enum": ["customer", "supplier", "competitor", "peer", "partner"]},
+                               "quote": {"type": "string", "minLength": 1, "maxLength": 200},
+                               "page": {"type": "integer", "minimum": 1}}}
+    },
+    "themes": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 32}, "uniqueItems": true}
+  }
+}

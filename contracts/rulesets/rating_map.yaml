@@ -1,16 +1,17 @@
-# Raw rating text -> normalized level (spec §4.2). Matching: strip spaces, full-width -> half-width, exact match.
+# Raw rating text -> normalized level (spec §4.2). Matching: NFKC (full-width -> half-width, so （维持） == (维持)),
+# strip all whitespace, exact match. List only the half-width form.
 # Each raw string must appear under exactly one level (a test enforces it). Unknown -> null + listed for admin.
 version: 1
 levels:
   5:
     code: strong_buy
-    raw: [买入, 强烈推荐, 强推, 强烈买入, 买入-A, 买入（首次）, 买入(首次), 买入（维持）, 买入(维持)]
+    raw: [买入, 强烈推荐, 强推, 强烈买入, 买入-A, 买入(首次), 买入(维持)]
   4:
     code: buy
-    raw: [增持, 推荐, 谨慎推荐, 跑赢行业, 优于大市, 跑赢大市, 审慎增持, 增持（首次）, 增持(首次), 增持（维持）, 增持(维持), 推荐（首次）, 推荐(首次), 推荐（维持）, 推荐(维持), 谨慎增持, 买入-B, 优于行业, 超配]
+    raw: [增持, 推荐, 谨慎推荐, 跑赢行业, 优于大市, 跑赢大市, 审慎增持, 增持(首次), 增持(维持), 推荐(首次), 推荐(维持), 谨慎增持, 买入-B, 优于行业, 超配]
   3:
     code: hold
-    raw: [持有, 中性, 同步大市, 观望, 谨慎持有, 区间操作, 标配, 同步行业, 中性（维持）, 中性(维持), 持有（维持）, 持有(维持)]
+    raw: [持有, 中性, 同步大市, 观望, 谨慎持有, 区间操作, 标配, 同步行业, 中性(维持), 持有(维持)]
   2:
     code: sell
     raw: [减持, 弱于大市, 跑输行业, 跑输大市, 低配, 审慎减持, 谨慎减持]

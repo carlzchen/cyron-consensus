@@ -1,0 +1,115 @@
+openapi: 3.1.0
+info:
+  title: Cyron Consensus model server (host-native)
+  version: 1.0.0
+  description: |
+    Runs on the host (Apple Silicon MPS), listens on 127.0.0.1:8101 by default. Every request must carry
+    `X-Model-Token: <CC_MODEL_SERVER_TOKEN>` (401 otherwise, constant-time compare). Models load lazily on first use.
+    Client: consensus.core.models.HttpModelClient. Types mirror consensus.core.types.
+paths:
+  /v1/health:
+    get:
+      operationId: health
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/Health'}}}}
+  /v1/embed:
+    post:
+      operationId: embed
+      description: BGE-M3 (FlagEmbedding BGEM3FlagModel, fp16 on MPS). Batch <= 32 texts, each truncated to 8192 tokens.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EmbedRequest'}}}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/EmbedResponse'}}}}
+        '401': {description: bad token}
+        '422': {description: empty list or > 32 texts}
+  /v1/rerank:
+    post:
+      operationId: rerank
+      description: bge-reranker-v2-m3 (FlagReranker, normalize=True -> scores in [0,1]). docs <= 100.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RerankRequest'}}}}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/RerankResponse'}}}}
+        '401': {description: bad token}
+  /v1/parse:
+    post:
+      operationId: parse
+      description: |
+        multipart: file (PDF, <= 50 MB), prefer (mineru|docling). Tries `prefer` first with a 120 s budget, then the
+        other parser. Both fail -> 502 with {"detail": "..."}. Output normalised to ParsedDocument (pages 1-based;
+        page.text = page's blocks' text in reading order, tables contribute their plain-text cells).
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+                prefer: {type: string, enum: [mineru, docling], default: mineru}
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/ParsedDocument'}}}}
+        '401': {description: bad token}
+        '413': {description: too large}
+        '502': {description: both parsers failed}
+components:
+  schemas:
+    Health:
+      type: object
+      required: [ok, device, loaded]
+      properties:
+        ok: {type: boolean}
+        device: {type: string, description: mps | cpu}
+        loaded: {type: array, items: {type: string}, description: models currently loaded}
+    EmbedRequest:
+      type: object
+      required: [texts]
+      properties:
+        texts: {type: array, items: {type: string}, minItems: 1, maxItems: 32}
+    Embedding:
+      type: object
+      required: [dense, sparse]
+      properties:
+        dense: {type: array, items: {type: number}, minItems: 1024, maxItems: 1024, description: L2-normalised}
+        sparse: {type: object, additionalProperties: {type: number}, description: 'token id (string key) -> weight'}
+    EmbedResponse:
+      type: object
+      required: [embeddings]
+      properties:
+        embeddings: {type: array, items: {$ref: '#/components/schemas/Embedding'}}
+    RerankRequest:
+      type: object
+      required: [query, docs]
+      properties:
+        query: {type: string}
+        docs: {type: array, items: {type: string}, maxItems: 100}
+    RerankResponse:
+      type: object
+      required: [scores]
+      properties:
+        scores: {type: array, items: {type: number}}
+    Block:
+      type: object
+      required: [idx, page, type, text]
+      properties:
+        idx: {type: integer}
+        page: {type: integer, minimum: 1}
+        type: {type: string, enum: [title, text, table, image_caption, list, header, footer]}
+        text: {type: string}
+        html: {type: [string, 'null'], description: table HTML (tables only)}
+        bbox: {type: [array, 'null'], items: {type: number}}
+        level: {type: [integer, 'null'], description: heading level for titles}
+    Page:
+      type: object
+      required: [page, text]
+      properties:
+        page: {type: integer, minimum: 1}
+        text: {type: string}
+    ParsedDocument:
+      type: object
+      required: [parser, parser_version, page_count, pages, blocks]
+      properties:
+        parser: {type: string, enum: [mineru, docling]}
+        parser_version: {type: string}
+        page_count: {type: integer}
+        pages: {type: array, items: {$ref: '#/components/schemas/Page'}}
+        blocks: {type: array, items: {$ref: '#/components/schemas/Block'}}
