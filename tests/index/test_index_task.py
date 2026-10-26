@@ -28,6 +28,7 @@ REPORT_ID = "AP202609101829204192"
 SECOND_REPORT_ID = "AP202609101829204193"
 FAIL_REPORT_ID = "AP202609101829204194"
 UNVERIFIED_REPORT_ID = "AP202609101829204195"
+STALE_POINTS_REPORT_ID = "AP202609101829204196"
 STOCK_CODE = "000333"
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "parsed" / f"{REPORT_ID}.json"
 
@@ -179,6 +180,24 @@ def test_indexing_the_same_report_twice_does_not_duplicate_chunks(
 
     assert _count(milvus, vector.chunks_name(), rid) == first_chunks > 0
     assert _count(milvus, vector.points_name(), rid) == first_points == 1
+
+
+def test_reindexing_after_points_become_unverified_removes_old_vectors(
+    mysql: str, mongo_db: Any, milvus: Any, fake_queue: Any
+) -> None:
+    rid = _seed(mongo_db, report_id=STALE_POINTS_REPORT_ID)
+
+    index_report.run(rid)
+    assert _count(milvus, vector.points_name(), rid) == 1
+
+    with session_scope() as s:
+        s.execute(text("UPDATE points SET verified = 0 WHERE report_id = :r"), {"r": rid})
+
+    index_report.run(rid)
+
+    assert _count(milvus, vector.points_name(), rid) == 0
+    assert _report_row(rid) == {"index_status": "done", "stage_attempts": 0}
+    assert fake_queue.of("consensus.changes.changes_report") == [{"report_id": rid}, {"report_id": rid}]
 
 
 # ---------------------------------------------------------------- AC4

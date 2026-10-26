@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from consensus.core.types import Block
-from consensus.index.chunking import MAX_TABLE_CHARS, Chunk, ReportMeta, chunk_document
+from consensus.index.chunking import MAX_TABLE_CHARS, MAX_TEXT_CHARS, Chunk, ReportMeta, chunk_document
 
 REPORT_ID = "AP202609101829204192"
 META = ReportMeta(report_id=REPORT_ID, stock_code="000333", broker_id=1, report_date=20260910)
@@ -84,6 +84,7 @@ def test_chunk_ids_are_sequential_and_pages_are_ordered():
     assert [c.chunk_id for c in chunks] == [f"{REPORT_ID}:{i}" for i in range(len(chunks))]
     for chunk in chunks:
         assert 1 <= chunk.page_start <= chunk.page_end
+        assert len(chunk.text) <= MAX_TEXT_CHARS
         assert chunk.report_id == REPORT_ID
         assert chunk.stock_code == "000333"
         assert chunk.broker_id == 1
@@ -105,6 +106,33 @@ def test_text_is_merged_until_500_chars_then_cut():
 
 
 # ---------------------------------------------------------------- edge cases
+def test_text_block_longer_than_3000_chars_is_split_into_several_chunks():
+    text = "甲" * 5000
+    blocks = [
+        Block(idx=0, page=1, type="title", text="长文"),
+        Block(idx=1, page=2, type="text", text=text),
+    ]
+    chunks = chunk_document(META, blocks)
+
+    assert [len(c.text) for c in chunks] == [3000, 2000]
+    assert all(len(c.text) <= MAX_TEXT_CHARS == 3000 for c in chunks)
+    assert "".join(c.text for c in chunks) == text
+    assert all(c.block_type == "text" for c in chunks)
+    assert all(c.page_start == c.page_end == 2 for c in chunks)
+
+
+def test_adding_a_block_that_would_overflow_cuts_the_chunk_first():
+    blocks = [
+        Block(idx=0, page=1, type="title", text="长节"),
+        Block(idx=1, page=1, type="text", text="丙" * 400),
+        Block(idx=2, page=1, type="text", text="丁" * 2950),
+    ]
+    chunks = chunk_document(META, blocks)
+
+    assert [len(c.text) for c in chunks] == [400, 2950]
+    assert all(len(c.text) <= MAX_TEXT_CHARS for c in chunks)
+
+
 def test_overlong_table_is_truncated():
     blocks = [
         Block(idx=0, page=1, type="title", text="超长表格"),

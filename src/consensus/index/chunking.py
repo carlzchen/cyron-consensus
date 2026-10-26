@@ -15,6 +15,8 @@ from consensus.core.types import Block
 
 # README 「评审修订」: 3000 chars (not the 4000 of the earlier section: UTF-8 Chinese would exceed 16384 bytes).
 MAX_TABLE_CHARS = 3000
+# No chunk may exceed this either: a single long text block is split into several chunks.
+MAX_TEXT_CHARS = 3000
 # A merged text chunk is cut once its accumulated length reaches this many characters.
 MIN_TEXT_CHARS = 500
 
@@ -74,6 +76,15 @@ def _is_legal_title(text: str) -> bool:
     return any(marker in compact for marker in LEGAL_MARKERS)
 
 
+def _split_text(text: str, limit: int) -> list[str]:
+    """Split one block's text so every piece fits the chunk limit (long blocks become several chunks)."""
+    return [text[i : i + limit] for i in range(0, len(text), limit)]
+
+
+def _joined_len(parts: list[str]) -> int:
+    return sum(len(part) for part in parts) + max(0, len(parts) - 1)
+
+
 def chunk_document(
     report_meta: ReportMeta | Mapping[str, Any],
     blocks: Iterable[Block | Mapping[str, Any]],
@@ -83,7 +94,8 @@ def chunk_document(
     - header / footer / empty-text blocks are skipped;
     - a title block starts a new section (text chunks never cross a title);
     - each table block becomes its own chunk, prefixed with the nearest title;
-    - other blocks are merged in reading order until >= MIN_TEXT_CHARS, then cut;
+    - other blocks are merged in reading order until >= MIN_TEXT_CHARS, then cut; a block longer than
+      MAX_TEXT_CHARS is split so no chunk exceeds that limit;
     - once a title names the legal boilerplate, the rest of the document is dropped.
     """
     meta = _coerce_meta(report_meta)
@@ -145,12 +157,15 @@ def chunk_document(
             )
             continue
 
-        buffer.append(text)
-        if page_start is None:
-            page_start = block.page
-        page_end = block.page
-        if sum(len(part) for part in buffer) >= MIN_TEXT_CHARS:
-            flush()
+        for piece in _split_text(text, MAX_TEXT_CHARS):
+            if buffer and _joined_len(buffer) + 1 + len(piece) > MAX_TEXT_CHARS:
+                flush()
+            buffer.append(piece)
+            if page_start is None:
+                page_start = block.page
+            page_end = block.page
+            if _joined_len(buffer) >= MIN_TEXT_CHARS:
+                flush()
 
     flush()
     return chunks

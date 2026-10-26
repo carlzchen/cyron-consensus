@@ -97,6 +97,10 @@ def _write_chunks(client: MilvusClient, report_id: str, rows: list[dict[str, obj
 
 
 def _write_points(client: MilvusClient, report: repo.ReportRow, points: list[repo.PointRow]) -> None:
+    """Replace the report's points. Delete first, even when there are none: a re-index whose points all became
+    unverified must not leave the old verified vectors in Milvus."""
+    name = vector.points_name()
+    client.delete(name, filter=f'report_id == "{report.report_id}"')
     if not points:
         return
     embeddings = get_model_client().embed([p.text for p in points])
@@ -114,6 +118,4 @@ def _write_points(client: MilvusClient, report: repo.ReportRow, points: list[rep
         }
         for p, embedding in zip(points, embeddings, strict=True)
     ]
-    name = vector.points_name()
-    client.delete(name, filter=f'report_id == "{report.report_id}"')
     client.insert(name, rows)
