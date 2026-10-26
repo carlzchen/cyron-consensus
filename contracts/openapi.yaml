@@ -550,6 +550,19 @@ paths:
       responses:
         '200': {description: event stream, content: {text/event-stream: {schema: {type: string}}}}
         '404': {$ref: '#/components/responses/Error'}
+  /jobs/{job_id}/events-ticket:
+    post:
+      operationId: createJobEventsTicket
+      x-module: ops
+      x-roles: [analyst, pm, admin]
+      description: |
+        Same visibility as getJob. Issues a single-purpose SSE ticket (JWT with scope=sse and job_id claims, 60 s TTL).
+        jobEvents accepts ONLY such a ticket in ?access_token (never the 12 h login token) and only for the matching
+        job_id; ordinary routes reject tokens carrying scope=sse.
+      parameters: [{$ref: '#/components/parameters/job_id_path'}]
+      responses:
+        '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/SseTicket'}}}}
+        '404': {$ref: '#/components/responses/Error'}
   /admin/storage:
     get:
       operationId: getStorageUsage
@@ -587,6 +600,12 @@ components:
       content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
 
   schemas:
+    SseTicket:
+      type: object
+      required: [ticket, expires_in]
+      properties:
+        ticket: {type: string}
+        expires_in: {type: integer, description: seconds}
     ErrorCode:
       type: string
       enum: [VALIDATION_ERROR, UNAUTHORIZED, INVALID_CREDENTIALS, ACCOUNT_LOCKED, ACCOUNT_DISABLED, FORBIDDEN, NOT_FOUND,

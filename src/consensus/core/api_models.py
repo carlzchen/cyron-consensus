@@ -9,6 +9,11 @@ from typing import Any, Literal
 from pydantic import AwareDatetime, BaseModel, Field, RootModel
 
 
+class SseTicket(BaseModel):
+    ticket: str
+    expires_in: int = Field(..., description="seconds")
+
+
 class ErrorCode(
     RootModel[
         Literal[
@@ -106,7 +111,7 @@ class Decimal(RootModel[str]):
 
 
 class StockCode(RootModel[str]):
-    root: str = Field(..., pattern="^[0-9]{6}$")
+    root: str = Field(..., pattern="^\\d{6}$")
 
 
 class Metric(RootModel[Literal["eps", "net_profit", "revenue"]]):

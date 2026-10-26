@@ -1533,3 +1533,137 @@ tasks:
   - 不修改 src
   tests:
   - tests/graph/test_projection.py
+- id: T31
+  title: 晨报事件补全 — 新报告事件、前一交易日比较、N+1 查询、未知编码小节
+  wave: 5
+  depends_on:
+  - T29
+  complexity: 5
+  owned_paths:
+  - src/consensus/brief/events.py
+  - src/consensus/brief/checks.py
+  - tests/brief/
+  refs:
+  - planning/spec.md
+  - src/consensus/brief/README.md
+  description: '评审遗留（spec §4.13 / brief README）：
+    (1) events.py 的 new_report 事件现在只来自 revision initiate；普通新研报（当日 reports 中新入库且已 extracted/有 eastmoney 元数据）也必须产出 new_report 事件（每份报告一个，带 stock_code、broker、title、report_id，事件 id 稳定）。
+    (2) events.py:179 左右的一致预期变化是与「最近一个更早的快照」比较；按规格应与前一个交易日的快照比较，快照有缺口时不得把多日变动当成一天：找不到前一交易日快照则不产出变化事件（并在测试里覆盖缺口场景）。
+    (3) 同处每个快照行一次额外查询（N+1）→ 批量查询。
+    (4) checks.py：`##` 小节标题没有 6 位股票代码时，数字应只允许前言（第一个 ## 之前）使用全部事件；带 ## 但无代码或代码不在事件中的小节，其中出现的数字和 [eN] 引用一律算 unverified/bad（已在 T26 的 review_brief 层拦截，这里在 verify_brief 层再兜底）。
+    不放宽现有测试；金融数字（符号、百分比）用 Decimal。'
+  acceptance:
+  - id: AC1
+    given: 当日一份普通新研报（非 initiate）
+    when: 生成事件
+    then: 产出 1 个 new_report 事件，id 稳定，重复生成不变
+  - id: AC2
+    given: 快照日期有缺口（缺前一交易日）
+    when: 生成 consensus 变化事件
+    then: 不产出变化事件；有前一交易日快照时按其比较，符号和百分比正确
+  - id: AC3
+    given: N 个快照行
+    when: 生成事件
+    then: 查询次数不随 N 增长
+  - id: AC4
+    given: 草稿含无代码的 ## 备注 小节且带其他股票的数字
+    when: verify_brief
+    then: unverified_numbers 非空
+  edge_cases:
+  - 前言（第一个 ## 之前）的汇总仍可引用所有事件的数字
+  tests:
+  - tests/brief/test_events.py
+  - tests/brief/test_render_checks.py
+- id: T32
+  title: 遗留加固 — 加关注入队失败、extraction_raw 写失败测试、T07/T15 评审遗留
+  wave: 5
+  depends_on:
+  - T29
+  complexity: 5
+  owned_paths:
+  - src/consensus/accounts/service.py
+  - src/consensus/extract/
+  - src/consensus/signals/
+  - tests/accounts/
+  - tests/extract/
+  - tests/signals/
+  refs:
+  - planning/spec.md
+  description: '评审遗留清单，逐条：
+    T01：accounts/service.py add_watchlist_item 在提交后 enqueue；Redis/Celery 失败时现在会 500 而数据已写入。改为捕获入队异常、记日志、仍返回成功（watchlist 项已保存；pending 报告由定时 enqueue_pending 兜底），测试断言。
+    T07：(a) Mongo extraction_raw 写失败（pymongo 异常）不应使抽取失败，记 warning，补测试；(b) 抽取点的 text / 提及 name 里的数字用 core.verify.unverified_numbers 对 quote 与页面文本校验，未通过则 verified=False 并记 issue（数字不凭空）；(c) persist._issue_row 对未知 issue 码记 warning。
+    T15：(a) signals/compute.py ZERO_DISPERSION_STAT=1e12 伪造 t/ICIR：零离散时 t_stat/ICIR 应为 None（null），契约类型允许 null 则按之；若契约不允许 null，写入 .pipeline/blocked.md 说明并跳过本条；(b) dedupe_events 文档字符串与行为一致（返回首个交易日）；(c) event_car 避免对每个事件重建完整 carry-forward（O(E·D) → 预计算一次）。
+    所有改动保持现有测试全绿，不放宽测试。'
+  acceptance:
+  - id: AC1
+    given: enqueue 抛异常
+    when: POST 加关注
+    then: 仍 201/200，项已保存，错误被记录
+  - id: AC2
+    given: Mongo 写 extraction_raw 抛 pymongo 异常
+    when: 抽取任务
+    then: 抽取仍成功，记 warning
+  - id: AC3
+    given: 观点 text 含引文页面中没有的数字
+    when: 校验
+    then: 该点 verified=False 且有 issue
+  - id: AC4
+    given: 截面零离散
+    when: 计算 IC t 值
+    then: 结果为 null 而非 1e12
+  edge_cases:
+  - 现有 signals/extract/accounts 测试全部保持绿
+  tests:
+  - tests/accounts/test_watchlists_api.py
+  - tests/extract/test_llm_extract.py
+  - tests/signals/test_compute.py
+- id: T33
+  title: SSE 短期票据 — 登录 JWT 不再进查询串；生产关闭 /docs
+  wave: 5
+  risk: high
+  depends_on:
+  - T29
+  complexity: 5
+  owned_paths:
+  - src/consensus/core/auth.py
+  - src/consensus/ops/
+  - src/consensus/api/app.py
+  - web/src/api/
+  - web/src/views/admin/
+  - tests/core/test_auth_sse.py
+  - tests/ops/
+  refs:
+  - contracts/openapi.yaml#/paths/~1jobs~1{job_id}~1events-ticket
+  - planning/decisions.md
+  description: '契约已新增 POST /jobs/{job_id}/events-ticket（operationId createJobEventsTicket，响应 SseTicket{ticket,expires_in}，已 make contracts）。实现：
+    (1) core/auth.py 增加 create_sse_ticket(user, job_id)：HS256 JWT，claims 含 sub、scope=sse、job_id、exp=60 秒，不含其他权限；current_user_sse 只接受 scope=sse 且 job_id 与路径一致的票据（?access_token=），不再接受普通登录 token；普通 current_user / require_role 必须拒绝 scope=sse 的 token（401）。票据过期/不匹配 → 401。
+    (2) ops：实现 POST /jobs/{job_id}/events-ticket，可见性同 getJob（非 owner 且非 admin → 404），返回 {ticket, expires_in:60}。
+    (3) 前端 web/src/api/client.ts openEventSource：先 POST 取票据再用票据打开 EventSource；admin 页相应更新；补前端测试（mock fetch/EventSource）。
+    (4) api/app.py：env==prod 时 docs_url/redoc_url/openapi_url 置 None（dev/test 保持）；补测试。
+    (5) 更新 planning/decisions.md 不属于本任务，不要改；不放宽任何现有测试。'
+  acceptance:
+  - id: AC1
+    given: 登录 JWT
+    when: 用它访问 /jobs/{id}/events?access_token=
+    then: 401
+  - id: AC2
+    given: 有效票据且 job_id 匹配
+    when: 访问 events
+    then: 200 流；票据用于其他 job_id 或过期 → 401
+  - id: AC3
+    given: scope=sse 票据
+    when: 访问普通接口
+    then: 401
+  - id: AC4
+    given: 他人的 job
+    when: POST events-ticket
+    then: 404（admin 可见）
+  - id: AC5
+    given: env=prod
+    when: GET /api/v1/docs
+    then: 404
+  edge_cases:
+  - 前端在票据 60 秒过期后断线重连时重新取票
+  tests:
+  - tests/core/test_auth_sse.py
+  - tests/ops/test_events_ticket.py

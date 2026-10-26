@@ -757,6 +757,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/jobs/{job_id}/events-ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Same visibility as getJob. Issues a single-purpose SSE ticket (JWT with scope=sse and job_id claims, 60 s TTL).
+         *     jobEvents accepts ONLY such a ticket in ?access_token (never the 12 h login token) and only for the matching
+         *     job_id; ordinary routes reject tokens carrying scope=sse.
+         */
+        post: operations["createJobEventsTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/storage": {
         parameters: {
             query?: never;
@@ -794,6 +815,11 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        SseTicket: {
+            ticket: string;
+            /** @description seconds */
+            expires_in: number;
+        };
         /** @enum {string} */
         ErrorCode: "VALIDATION_ERROR" | "UNAUTHORIZED" | "INVALID_CREDENTIALS" | "ACCOUNT_LOCKED" | "ACCOUNT_DISABLED" | "FORBIDDEN" | "NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "STOCK_NOT_FOUND" | "NOT_IN_UNIVERSE" | "WATCHLIST_NOT_FOUND" | "WATCHLIST_PARSE_LIMIT" | "REPORT_NOT_FOUND" | "PAGE_NOT_FOUND" | "PDF_NOT_AVAILABLE" | "BRIEF_NOT_FOUND" | "BRIEF_NOT_PENDING" | "BRIEF_IN_PROGRESS" | "BRIEF_NUMBER_MISMATCH" | "JOB_NOT_FOUND" | "JOB_NOT_RETRYABLE" | "JOB_NOT_CANCELLABLE" | "EVAL_RUN_NOT_FOUND" | "SIGNAL_RUN_NOT_FOUND" | "GRAPH_NODE_NOT_FOUND" | "INVALID_DATE_RANGE" | "LLM_UNAVAILABLE" | "LLM_SCHEMA_INVALID" | "MODEL_SERVER_UNAVAILABLE" | "DEPENDENCY_UNAVAILABLE" | "UPSTREAM_ERROR" | "CONFLICT" | "RATE_LIMITED" | "INTERNAL_ERROR";
         Error: {
@@ -2932,6 +2958,29 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": string;
+                };
+            };
+            404: components["responses"]["Error"];
+        };
+    };
+    createJobEventsTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: components["parameters"]["job_id_path"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SseTicket"];
                 };
             };
             404: components["responses"]["Error"];
