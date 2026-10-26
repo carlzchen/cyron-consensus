@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from uuid import uuid4
 
 from consensus.brief import flow, repo
 from consensus.brief.checks import verify_brief
+from consensus.core import cache
 from consensus.core.auth import CurrentUser
 from consensus.core.errors import AppError, ErrorCode
 from consensus.core.log import logger
@@ -18,6 +20,11 @@ from consensus.core.timeutil import CN, to_cn, utcnow
 PENDING_TTL = timedelta(hours=20)
 DRAFTING_TTL = timedelta(minutes=30)
 WATCH_WINDOW = timedelta(hours=24)
+REVIEW_LOCK_TTL = 120
+
+_HEADING = re.compile(r"^##\s+(.+?)\s*$", re.M)
+_HEADING_CODE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
+_HEADING_CODE_PAREN = re.compile(r"[（(](\d{6})[）)]")
 
 Row = dict[str, Any]
 
@@ -124,6 +131,43 @@ def export_markdown(brief_id: int, user: CurrentUser) -> str:
     return str(row["final_md"] or "")
 
 
+def _invalid_headings(markdown: str, events: list[dict[str, Any]]) -> list[str]:
+    """``##`` headings without a stock code that belongs to this brief (preamble is the global summary)."""
+    allowed = {str(event.get("stock_code")) for event in events}
+    bad: list[str] = []
+    for match in _HEADING.finditer(markdown):
+        title = match.group(1).strip()
+        found = _HEADING_CODE_PAREN.search(title) or _HEADING_CODE.search(title)
+        if found is None or found.group(1) not in allowed:
+            bad.append(title)
+    return bad
+
+
+def _check_edit(final_md: str | None, events: list[dict[str, Any]]) -> str:
+    if final_md is None or not final_md.strip():
+        raise AppError(ErrorCode.VALIDATION_ERROR, "final_md is required for edit_approve", 422)
+    bad_headings = _invalid_headings(final_md, events)
+    if bad_headings:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "every ## section must name a stock that has events in this brief",
+            422,
+            {"headings": bad_headings},
+        )
+    verification = verify_brief(final_md, events, None)
+    if not verification["ok"]:
+        raise AppError(
+            ErrorCode.BRIEF_NUMBER_MISMATCH,
+            "edited markdown contains numbers or citations not supported by the events",
+            422,
+            {
+                "numbers": verification["unverified_numbers"],
+                "citations": verification["bad_citations"],
+            },
+        )
+    return final_md
+
+
 def review_brief(
     brief_id: int, user: CurrentUser, action: str, final_md: str | None, comment: str | None
 ) -> Row:
@@ -135,30 +179,28 @@ def review_brief(
     if row["status"] != "pending_review":
         raise _not_pending(brief_id)
 
-    if action == "edit_approve":
-        if not final_md:
-            raise AppError(ErrorCode.VALIDATION_ERROR, "final_md is required for edit_approve", 422)
-        verification = verify_brief(final_md, _events(row), None)
-        if not verification["ok"]:
-            raise AppError(
-                ErrorCode.BRIEF_NUMBER_MISMATCH,
-                "edited markdown contains numbers or citations not supported by the events",
-                422,
-                {
-                    "numbers": verification["unverified_numbers"],
-                    "citations": verification["bad_citations"],
-                },
-            )
+    # Claim the review atomically so two concurrent approvals cannot both write audit rows.
+    with cache.lock(f"brief-review:{brief_id}", ttl=REVIEW_LOCK_TTL) as claimed:
+        if not claimed:
+            raise _not_pending(brief_id)
+        row = repo.get_brief(brief_id)
+        if row is None:
+            raise _not_found(brief_id)
+        if row["status"] != "pending_review":
+            raise _not_pending(brief_id)
+        if action == "edit_approve":
+            _check_edit(final_md, _events(row))
 
-    flow.resume_brief(
-        str(row["thread_id"]),
-        {
-            "action": action,
-            "final_md": final_md,
-            "comment": comment,
-            "reviewer_id": user.id,
-        },
-    )
+        flow.resume_brief(
+            str(row["thread_id"]),
+            {
+                "action": action,
+                "final_md": final_md,
+                "comment": comment,
+                "reviewer_id": user.id,
+            },
+        )
+
     updated = repo.get_brief(brief_id)
     if updated is None:  # pragma: no cover - row cannot disappear
         raise _not_found(brief_id)

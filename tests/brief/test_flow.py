@@ -10,7 +10,7 @@ import pytest
 import time_machine
 from langgraph.checkpoint.redis import RedisSaver
 
-from consensus.brief import repo, service
+from consensus.brief import flow, repo, service
 from consensus.brief.tasks import generate_for_user
 from consensus.core.config import get_settings
 from consensus.core.testing import factories as f
@@ -197,3 +197,53 @@ def test_node_exception_marks_failed_and_audits(mysql: str, redis: Any, fake_llm
     assert "llm boom" in row["error"]
     assert [entry["action"] for entry in repo.list_audit(brief["id"])] == ["fail"]
     assert repo.list_audit(brief["id"])[0]["comment"].startswith("RuntimeError")
+
+
+def test_failure_after_checkpoints_writes_exactly_one_fail_audit(
+    mysql: str, redis: Any, fake_llm: Any, monkeypatch: Any
+) -> None:
+    def boom(*_args: Any, **_kwargs: Any) -> bool:
+        raise RuntimeError("review store down")
+
+    with time_machine.travel(NOW, tick=False):
+        user_id = _watched_user()
+        _seed_target_price_event()
+        brief = service.create_brief(user_id)
+        fake_llm.json_responses["brief_draft"] = _valid_draft()
+        monkeypatch.setattr(repo, "mark_pending_review", boom)
+
+        with pytest.raises(RuntimeError, match="review store down"):
+            generate_for_user.run(brief_id=brief["id"])
+
+        row = repo.get_brief(brief["id"])
+        audit = repo.list_audit(brief["id"])
+
+    assert row is not None
+    assert row["status"] == "failed"
+    assert [entry["action"] for entry in audit] == ["fail"]
+
+
+def test_publish_node_rejects_a_bad_direct_resume(mysql: str, redis: Any, fake_llm: Any) -> None:
+    with time_machine.travel(NOW, tick=False):
+        user_id = _watched_user()
+        _seed_target_price_event()
+        brief = service.create_brief(user_id)
+        fake_llm.json_responses["brief_draft"] = _valid_draft()
+        generate_for_user.run(brief_id=brief["id"])
+
+        # Bypass service.review_brief and resume the graph directly with unsupported numbers.
+        flow.resume_brief(
+            brief["thread_id"],
+            {
+                "action": "edit_approve",
+                "final_md": "# 晨报 2026-10-26\n\n## 美的集团（000333）\n\n目标价 777 元 [e1]\n",
+                "reviewer_id": user_id,
+            },
+        )
+        row = repo.get_brief(brief["id"])
+        audit = repo.list_audit(brief["id"])
+
+    assert row is not None
+    assert row["status"] == "pending_review"
+    assert row["final_md"] is None
+    assert [entry["action"] for entry in audit] == ["generate"]

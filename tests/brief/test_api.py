@@ -276,6 +276,187 @@ def test_reject_sets_rejected_and_audits(
     assert audit.json()[1]["comment"] == "不准确"
 
 
+def test_ac5_edit_approve_requires_nonblank_final_md(
+    mysql: str, redis: Any, fake_llm: Any, api_client: Any, make_user: Any, auth_headers: Any
+) -> None:
+    with time_machine.travel(NOW, tick=False):
+        owner = make_user("analyst")
+        brief = _generated_brief(owner["id"], fake_llm)
+        headers = auth_headers(owner)
+
+        missing = api_client.post(
+            f"/api/v1/briefs/{brief['id']}/review",
+            json={"action": "edit_approve"},
+            headers=headers,
+        )
+        blank = api_client.post(
+            f"/api/v1/briefs/{brief['id']}/review",
+            json={"action": "edit_approve", "final_md": "   \n\t "},
+            headers=headers,
+        )
+        detail = api_client.get(f"/api/v1/briefs/{brief['id']}", headers=headers)
+
+    assert missing.status_code == 422
+    assert missing.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert blank.status_code == 422
+    assert blank.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert detail.json()["status"] == "pending_review"
+
+
+def test_ac5_edit_approve_rejects_headings_without_known_stock(
+    mysql: str, redis: Any, fake_llm: Any, api_client: Any, make_user: Any, auth_headers: Any
+) -> None:
+    with time_machine.travel(NOW, tick=False):
+        owner = make_user("analyst")
+        brief = _generated_brief(owner["id"], fake_llm)
+        headers = auth_headers(owner)
+
+        no_code = api_client.post(
+            f"/api/v1/briefs/{brief['id']}/review",
+            json={"action": "edit_approve", "final_md": "# 晨报\n\n## 备注\n\n目标价 777 元 [e1]\n"},
+            headers=headers,
+        )
+        unknown_code = api_client.post(
+            f"/api/v1/briefs/{brief['id']}/review",
+            json={
+                "action": "edit_approve",
+                "final_md": "# 晨报\n\n## 其他（300750）\n\n目标价 777 元 [e1]\n",
+            },
+            headers=headers,
+        )
+
+    assert no_code.status_code == 422
+    assert no_code.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert no_code.json()["error"]["details"]["headings"] == ["备注"]
+    assert unknown_code.status_code == 422
+    assert unknown_code.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert unknown_code.json()["error"]["details"]["headings"] == ["其他（300750）"]
+
+
+def test_ac3_double_approve_writes_one_audit_and_second_409(
+    mysql: str, redis: Any, fake_llm: Any, api_client: Any, make_user: Any, auth_headers: Any
+) -> None:
+    with time_machine.travel(NOW, tick=False):
+        owner = make_user("analyst")
+        brief = _generated_brief(owner["id"], fake_llm)
+        headers = auth_headers(owner)
+
+        first = api_client.post(
+            f"/api/v1/briefs/{brief['id']}/review", json={"action": "approve"}, headers=headers
+        )
+        second = api_client.post(
+            f"/api/v1/briefs/{brief['id']}/review", json={"action": "approve"}, headers=headers
+        )
+        audit = api_client.get(f"/api/v1/briefs/{brief['id']}/audit", headers=headers)
+
+    assert first.status_code == 200
+    assert second.status_code == 409
+    assert second.json()["error"]["code"] == "BRIEF_NOT_PENDING"
+    assert [entry["action"] for entry in audit.json()] == ["generate", "approve"]
+
+
+def test_ac3_approve_then_reject_keeps_one_audit_set(
+    mysql: str, redis: Any, fake_llm: Any, api_client: Any, make_user: Any, auth_headers: Any
+) -> None:
+    with time_machine.travel(NOW, tick=False):
+        owner = make_user("analyst")
+        brief = _generated_brief(owner["id"], fake_llm)
+        headers = auth_headers(owner)
+
+        approved = api_client.post(
+            f"/api/v1/briefs/{brief['id']}/review", json={"action": "approve"}, headers=headers
+        )
+        rejected = api_client.post(
+            f"/api/v1/briefs/{brief['id']}/review", json={"action": "reject"}, headers=headers
+        )
+        audit = api_client.get(f"/api/v1/briefs/{brief['id']}/audit", headers=headers)
+
+    assert approved.status_code == 200
+    assert rejected.status_code == 409
+    assert rejected.json()["error"]["code"] == "BRIEF_NOT_PENDING"
+    assert [entry["action"] for entry in audit.json()] == ["generate", "approve"]
+
+
+def test_review_after_expire_returns_409_without_review_audit(
+    mysql: str, redis: Any, fake_llm: Any, fake_queue: Any, api_client: Any, make_user: Any, auth_headers: Any
+) -> None:
+    with time_machine.travel(NOW, tick=False):
+        owner = make_user("analyst")
+        brief = _generated_brief(owner["id"], fake_llm)
+        with session_scope() as session:
+            session.execute(
+                text("UPDATE briefs SET created_at = :old WHERE id = :id"),
+                {"old": (NOW - timedelta(hours=21)).replace(tzinfo=None), "id": brief["id"]},
+            )
+
+        generate_all.run()
+        response = api_client.post(
+            f"/api/v1/briefs/{brief['id']}/review",
+            json={"action": "approve"},
+            headers=auth_headers(owner),
+        )
+        audit = api_client.get(f"/api/v1/briefs/{brief['id']}/audit", headers=auth_headers(owner))
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "BRIEF_NOT_PENDING"
+    assert [entry["action"] for entry in audit.json()] == ["generate", "fail"]
+    assert audit.json()[1]["comment"] == "expired"
+
+
+def test_ac7_pm_can_review_another_users_brief(
+    mysql: str, redis: Any, fake_llm: Any, api_client: Any, make_user: Any, auth_headers: Any
+) -> None:
+    with time_machine.travel(NOW, tick=False):
+        owner = make_user("analyst")
+        pm = make_user("pm")
+        brief = _generated_brief(owner["id"], fake_llm)
+
+        response = api_client.post(
+            f"/api/v1/briefs/{brief['id']}/review",
+            json={"action": "approve"},
+            headers=auth_headers(pm),
+        )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "published"
+    assert response.json()["reviewer_username"] == pm["username"]
+
+
+def test_review_unknown_action_is_422(
+    mysql: str, redis: Any, fake_llm: Any, api_client: Any, make_user: Any, auth_headers: Any
+) -> None:
+    with time_machine.travel(NOW, tick=False):
+        owner = make_user("analyst")
+        brief = _generated_brief(owner["id"], fake_llm)
+
+        response = api_client.post(
+            f"/api/v1/briefs/{brief['id']}/review",
+            json={"action": "publish"},
+            headers=auth_headers(owner),
+        )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_stale_sweeps_only_report_changed_ids(mysql: str, redis: Any, make_user: Any) -> None:
+    with time_machine.travel(NOW, tick=False):
+        user_a = make_user("analyst")
+        user_b = make_user("analyst")
+        pending = _make_brief(user_a["id"], created_at=NOW - timedelta(hours=21))
+        drafting = _make_brief(user_b["id"], status="drafting", created_at=NOW - timedelta(minutes=31))
+
+        expired = repo.expire_pending_before(NOW - timedelta(hours=20))
+        expired_again = repo.expire_pending_before(NOW - timedelta(hours=20))
+        failed = repo.fail_drafting_before(NOW - timedelta(minutes=30))
+        failed_again = repo.fail_drafting_before(NOW - timedelta(minutes=30))
+
+    assert expired == [pending["id"]]
+    assert expired_again == []
+    assert failed == [drafting["id"]]
+    assert failed_again == []
+
+
 def test_team_scope_lists_published_briefs(
     mysql: str, redis: Any, api_client: Any, make_user: Any, auth_headers: Any
 ) -> None:

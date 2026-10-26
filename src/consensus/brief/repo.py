@@ -248,7 +248,9 @@ def mark_failed(brief_id: int, error: str, statuses: tuple[str, ...] = _ACTIVE) 
 
 
 def expire_pending_before(cutoff: datetime) -> list[int]:
-    """Return ids changed pending_review -> expired (the caller writes one audit row per id)."""
+    """Conditionally expire stale pending reviews; return only ids this caller actually changed."""
+    now = utcnow().replace(tzinfo=None)
+    changed: list[int] = []
     with session_scope() as session:
         ids = [
             int(value)
@@ -260,18 +262,23 @@ def expire_pending_before(cutoff: datetime) -> list[int]:
                 {"cutoff": cutoff.replace(tzinfo=None)},
             ).scalars()
         ]
-        if ids:
-            session.execute(
+        for brief_id in ids:
+            rowcount = session.execute(  # type: ignore[attr-defined]
                 text(
                     "UPDATE briefs SET status = 'expired', updated_at = :now "
-                    "WHERE status = 'pending_review' AND created_at < :cutoff"
+                    "WHERE id = :id AND status = 'pending_review' AND created_at < :cutoff"
                 ),
-                {"cutoff": cutoff.replace(tzinfo=None), "now": utcnow().replace(tzinfo=None)},
-            )
-    return ids
+                {"id": brief_id, "cutoff": cutoff.replace(tzinfo=None), "now": now},
+            ).rowcount
+            if rowcount:
+                changed.append(brief_id)
+    return changed
 
 
 def fail_drafting_before(cutoff: datetime) -> list[int]:
+    """Conditionally fail stale drafts; return only ids this caller actually changed."""
+    now = utcnow().replace(tzinfo=None)
+    changed: list[int] = []
     with session_scope() as session:
         ids = [
             int(value)
@@ -280,15 +287,17 @@ def fail_drafting_before(cutoff: datetime) -> list[int]:
                 {"cutoff": cutoff.replace(tzinfo=None)},
             ).scalars()
         ]
-        if ids:
-            session.execute(
+        for brief_id in ids:
+            rowcount = session.execute(  # type: ignore[attr-defined]
                 text(
                     "UPDATE briefs SET status = 'failed', error = 'drafting timed out', updated_at = :now "
-                    "WHERE status = 'drafting' AND created_at < :cutoff"
+                    "WHERE id = :id AND status = 'drafting' AND created_at < :cutoff"
                 ),
-                {"cutoff": cutoff.replace(tzinfo=None), "now": utcnow().replace(tzinfo=None)},
-            )
-    return ids
+                {"id": brief_id, "cutoff": cutoff.replace(tzinfo=None), "now": now},
+            ).rowcount
+            if rowcount:
+                changed.append(brief_id)
+    return changed
 
 
 def add_audit(

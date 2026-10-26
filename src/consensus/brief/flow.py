@@ -205,9 +205,18 @@ def _publish(state: BriefState) -> dict[str, Any]:
     draft_md = state.get("md") or ""
     final_md = str(decision.get("final_md") or draft_md)
     comment = decision.get("comment")
+    events = state.get("events") or []
+    if action == "edit_approve":
+        verification = verify_brief(final_md, events, None)
+        if not verification["ok"]:
+            # The service validates before resuming; this guards direct graph resumption too.
+            logger.warning("refusing to publish brief {}: edited markdown failed verification", brief_id)
+            return {}
+    if not repo.mark_published(brief_id, final_md, reviewer_id, utcnow()):
+        logger.warning("brief {} was no longer pending review; no publish audit written", brief_id)
+        return {}
     if action == "edit_approve":
         repo.add_audit(brief_id, reviewer_id, "edit", before_md=draft_md, after_md=final_md, comment=comment)
-    repo.mark_published(brief_id, final_md, reviewer_id, utcnow())
     repo.add_audit(brief_id, reviewer_id, "approve", after_md=final_md, comment=comment)
     return {}
 
@@ -217,7 +226,9 @@ def _reject(state: BriefState) -> dict[str, Any]:
     decision = state.get("decision") or {}
     reviewer_id = int(decision.get("reviewer_id") or 0)
     comment = decision.get("comment")
-    repo.mark_rejected(brief_id, reviewer_id, utcnow())
+    if not repo.mark_rejected(brief_id, reviewer_id, utcnow()):
+        logger.warning("brief {} was no longer pending review; no reject audit written", brief_id)
+        return {}
     repo.add_audit(brief_id, reviewer_id, "reject", comment=comment)
     return {}
 
