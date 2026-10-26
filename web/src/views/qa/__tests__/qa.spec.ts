@@ -237,11 +237,43 @@ describe('qa page', () => {
     await setQuestion(wrapper, '模型服务停掉后提问')
     await clickAsk(wrapper)
 
-    stream.handlers?.error({ code: 'MODEL_SERVER_UNAVAILABLE', message: 'model server down', details: {} })
+    stream.handlers?.error({
+      error: { code: 'MODEL_SERVER_UNAVAILABLE', message: 'model server down', details: {} },
+    })
     await nextTick()
 
     expect(wrapper.find('[data-testid="qa-error"]').text()).toContain('模型服务未启动或不可用')
     expect(wrapper.find('[data-testid="streaming"]').exists()).toBe(false)
+  })
+
+  it('styles streamed tokens as a draft and replaces them with the sanitized done.answer', async () => {
+    const stream = manualStream()
+    const wrapper = mountPage()
+    await setQuestion(wrapper, '美的海外业务怎么看')
+    await clickAsk(wrapper)
+
+    stream.handlers?.token({ text: '草稿内容[1]' })
+    await nextTick()
+    expect(wrapper.find('[data-testid="draft-label"]').text()).toBe('草稿·校验中')
+    expect(wrapper.find('[data-testid="answer"]').classes()).toContain('qa-answer--draft')
+    expect(wrapper.find('[data-testid="answer"]').text()).toContain('草稿内容')
+
+    stream.handlers?.done({
+      answer: '最终答案[1]<img src=x onerror=alert(1)>',
+      citations: [citation],
+      verified: true,
+      issues: [],
+      fallback: false,
+    })
+    await nextTick()
+
+    const answer = wrapper.find('[data-testid="answer"]')
+    expect(wrapper.find('[data-testid="draft-label"]').exists()).toBe(false)
+    expect(answer.classes()).not.toContain('qa-answer--draft')
+    expect(answer.text()).toContain('最终答案')
+    expect(answer.text()).not.toContain('草稿内容')
+    expect(answer.html()).not.toMatch(/onerror/i)
+    expect(wrapper.find('[data-testid="verified"]').text()).toBe('已校验')
   })
 
   it('shows the empty state and the retrieval/generation loading labels', async () => {

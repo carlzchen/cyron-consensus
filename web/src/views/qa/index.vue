@@ -34,7 +34,9 @@ const canSubmit = computed(() => question.value.trim().length >= 3)
 const shownCitations = computed<Schemas['Citation'][]>(() =>
   result.value && result.value.citations.length ? result.value.citations : citations.value,
 )
-const answerMarkdown = computed(() => result.value?.answer || streamedAnswer.value)
+/** Tokens are an unverified draft; the authoritative sanitized answer arrives with `done.answer`. */
+const isDraft = computed(() => streaming.value && !result.value)
+const answerMarkdown = computed(() => (result.value ? result.value.answer : streamedAnswer.value))
 
 /** Markdown -> sanitized HTML, with `[n]` turned into `<a href="#evidence-n">`. */
 function renderAnswer(md: string): string {
@@ -97,7 +99,9 @@ async function ask(): Promise<void> {
         },
         error: (data) => {
           if (controller !== current) return
-          errorText.value = errorMessage(data)
+          // Contract Error shape: {error: {code, message, details}} (AppError.body()).
+          const payload = data as { error?: unknown }
+          errorText.value = errorMessage(payload?.error ?? data)
           streaming.value = false
         },
       },
@@ -230,8 +234,17 @@ onBeforeUnmount(() => controller?.abort())
       <section class="qa-answer-section">
         <h3>答案</h3>
         <div v-if="result?.fallback" class="qa-fallback" data-testid="fallback">无法生成可靠回答</div>
-        <!-- eslint-disable-next-line vue/no-v-html -- sanitized by DOMPurify in renderAnswer() -->
-        <div v-if="renderedAnswer" class="qa-answer" data-testid="answer" @click="onAnswerClick" v-html="renderedAnswer" />
+        <div v-if="isDraft && renderedAnswer" class="qa-draft-label" data-testid="draft-label">草稿·校验中</div>
+        <!-- eslint-disable vue/no-v-html -- sanitized by DOMPurify in renderAnswer() -->
+        <div
+          v-if="renderedAnswer"
+          class="qa-answer"
+          :class="{ 'qa-answer--draft': isDraft }"
+          data-testid="answer"
+          @click="onAnswerClick"
+          v-html="renderedAnswer"
+        />
+        <!-- eslint-enable vue/no-v-html -->
         <p v-else-if="!streaming && !errorText" class="qa-no-answer" data-testid="no-answer">暂无答案</p>
 
         <div v-if="result" class="qa-status" data-testid="status">
@@ -317,6 +330,18 @@ onBeforeUnmount(() => controller?.abort())
 }
 .qa-answer {
   line-height: 1.7;
+}
+.qa-answer--draft {
+  color: var(--el-text-color-secondary);
+}
+.qa-draft-label {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--el-fill-color);
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 .qa-answer :deep(a[href^='#evidence-']) {
   margin: 0 2px;
