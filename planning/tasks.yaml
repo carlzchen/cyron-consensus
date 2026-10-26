@@ -1511,3 +1511,25 @@ tasks:
   - 全量 make ci 保持绿，不 skip 不 xfail
   tests:
   - tests/security/test_hardening.py
+- id: T30
+  title: 图谱 rebuild 测试补强 — 预置陈旧节点/边，证明先清空再重建
+  wave: 5
+  depends_on:
+  - T29
+  complexity: 2
+  owned_paths:
+  - tests/graph/
+  refs:
+  - src/consensus/graph/README.md
+  description: 'converge 检查发现 tests/graph/test_projection.py::test_ac3_rebuild_matches_incremental_projection 只在已有相同图上比较重建前后快照，
+    没有预置陈旧数据，所以「不清空直接重建」的实现也能通过。新增测试：先往 Neo4j 手工写入一个不属于任何报告的陈旧 Company 节点、一条陈旧 RELATES 边，
+    再跑 graph_tasks.rebuild，断言陈旧节点/边消失、其余与逐篇投影一致。若实现没有清空（真 bug），在 .pipeline/blocked.md 说明并停止，不要改 src。不放宽现有测试。'
+  acceptance:
+  - id: AC1
+    given: 图里有不属于任何报告的陈旧节点和边
+    when: rebuild
+    then: 陈旧数据被清除，结果与逐篇投影一致
+  edge_cases:
+  - 不修改 src
+  tests:
+  - tests/graph/test_projection.py
