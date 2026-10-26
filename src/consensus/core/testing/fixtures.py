@@ -298,8 +298,13 @@ def milvus(_milvus_uri: str) -> Iterator[Any]:
 def _neo4j_conf() -> Iterator[dict[str, str]]:
     from testcontainers.neo4j import Neo4jContainer
 
-    if os.environ.get("CC_TEST_NEO4J_URI"):  # shared server; the `neo4j` fixture serializes tests with a file lock
-        yield {"uri": os.environ["CC_TEST_NEO4J_URI"], "password": os.environ.get("CC_TEST_NEO4J_PASSWORD", "")}
+    if os.environ.get(
+        "CC_TEST_NEO4J_URI"
+    ):  # shared server; the `neo4j` fixture serializes tests with a file lock
+        yield {
+            "uri": os.environ["CC_TEST_NEO4J_URI"],
+            "password": os.environ.get("CC_TEST_NEO4J_PASSWORD", ""),
+        }
         return
 
     with Neo4jContainer("neo4j:5.26-community", password="consensus-neo4j") as c:
@@ -314,7 +319,9 @@ def neo4j(_neo4j_conf: dict[str, str]) -> Iterator[Any]:
 
     from consensus.core import graphdb
 
-    _set_env(CC_NEO4J_URI=_neo4j_conf["uri"], CC_NEO4J_USER="neo4j", CC_NEO4J_PASSWORD=_neo4j_conf["password"])
+    _set_env(
+        CC_NEO4J_URI=_neo4j_conf["uri"], CC_NEO4J_USER="neo4j", CC_NEO4J_PASSWORD=_neo4j_conf["password"]
+    )
     lock_file = None
     if os.environ.get("CC_TEST_NEO4J_URI"):
         lock_file = open(os.environ.get("CC_TEST_NEO4J_LOCK", "/tmp/cc-test-neo4j.lock"), "w")  # noqa: S108
