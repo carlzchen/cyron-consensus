@@ -375,7 +375,9 @@ describe('report detail page', () => {
     expect(wrapper.get('[data-test="page-text"]').text()).toBe('第3页原文内容')
   })
 
-  it('reloads the page panel when ?page= changes back and forward', async () => {
+  // Review SHOULD-FIX: drive the ?page= watcher itself: navigate to ?page=3,
+  // then simulate forward/back browser navigation by changing the query again.
+  it('loads ?page=3 and reloads on forward/back query changes (watcher)', async () => {
     const route = useRoute() as unknown as MockRoute
     mockApi(makeReport())
     const wrapper = mountPage()
