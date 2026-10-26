@@ -28,10 +28,27 @@ QA_TOP_K = 8
 SNIPPET_CHARS = 400
 FALLBACK_TEXT = "无法生成可靠回答，请查看下列证据。"
 
-_CODE = re.compile(r"^\d{6}$")
+_CODE = re.compile(r"[0-9]{6}")
 _REF = re.compile(r"\[(\d+)\]")
 _SENTENCE_SPLIT = re.compile(r"[。！？；\n]+")
 _PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "qa.v1.md"
+_PLACEHOLDER = re.compile(r"\{(question|evidence)\}")
+# Delimiters the QA prompt relies on. Anything of these in user/evidence text must be removed before it is
+# interpolated, otherwise a snippet can close the evidence block and inject instructions (T29 AC2).
+_PROMPT_MARKERS = ("<evidence>", "</evidence>", "<question>", "</question>", "<<<REPORT", "REPORT>>>")
+_MARKER_PATTERNS = tuple(re.compile(re.escape(marker), re.IGNORECASE) for marker in _PROMPT_MARKERS)
+
+
+def sanitize_prompt_text(value: object) -> str:
+    """Strip prompt delimiters repeatedly until the text is stable (nested markers re-form a delimiter)."""
+    text = str(value)
+    changed = True
+    while changed:
+        changed = False
+        for pattern in _MARKER_PATTERNS:
+            text, n = pattern.subn("", text)
+            changed = changed or n > 0
+    return text
 
 
 # ---------------------------------------------------------------- filters
@@ -43,7 +60,7 @@ def _as_code(value: object) -> str:
 def _validate_stock_codes(stock_codes: Iterable[object] | None) -> list[str]:
     codes = [_as_code(c) for c in (stock_codes or [])]
     for code in codes:
-        if not _CODE.match(code):
+        if not _CODE.fullmatch(code):
             raise AppError(ErrorCode.VALIDATION_ERROR, f"invalid stock code: {code!r}", 422)
     return codes
 
@@ -218,15 +235,25 @@ def _evidence_block(citations: list[dict[str, Any]]) -> str:
     blocks: list[str] = []
     for c in citations:
         blocks.append(
-            f"[{c['n']}] 报告 {c['report_id']}｜券商 {c['broker_name']}｜股票 {c['stock_code']}｜"
-            f"日期 {c['report_date']}｜标题 {c['title']}｜第 {c['page']} 页\n{c['snippet']}"
+            f"[{c['n']}] 报告 {sanitize_prompt_text(c['report_id'])}"
+            f"｜券商 {sanitize_prompt_text(c['broker_name'])}"
+            f"｜股票 {sanitize_prompt_text(c['stock_code'])}"
+            f"｜日期 {c['report_date']}"
+            f"｜标题 {sanitize_prompt_text(c['title'])}"
+            f"｜第 {c['page']} 页\n{sanitize_prompt_text(c['snippet'])}"
         )
     return "\n\n".join(blocks)
 
 
 def build_qa_prompt(question: str, citations: list[dict[str, Any]]) -> tuple[str, str]:
     system, template = _load_qa_prompt()
-    user = template.replace("{question}", question).replace("{evidence}", _evidence_block(citations))
+    # Replace placeholders in the template in a single pass: text inserted for one placeholder is never scanned
+    # again, so "{evidence}" inside the question (or "{question}" inside a snippet) stays literal (T29 AC2).
+    values = {
+        "question": sanitize_prompt_text(question),
+        "evidence": _evidence_block(citations),
+    }
+    user = _PLACEHOLDER.sub(lambda match: values[match.group(1)], template)
     return system, user
 
 

@@ -14,7 +14,7 @@ _EXAMPLE = "change-me"
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CC_", env_file=".env", extra="ignore")
 
-    env: Literal["dev", "test", "prod"] = "dev"
+    env: Literal["dev", "test", "prod"] = "prod"
 
     mysql_url: str = "mysql+pymysql://consensus_app:change-me@127.0.0.1:3306/consensus"
     mysql_owner_url: str = "mysql+pymysql://consensus_owner:change-me@127.0.0.1:3306/consensus"
@@ -64,7 +64,13 @@ class Settings(BaseSettings):
         if self.env == "prod":
             weak = [
                 name
-                for name in ("jwt_secret", "minio_secret_key", "neo4j_password", "model_server_token")
+                for name in (
+                    "jwt_secret",
+                    "minio_access_key",
+                    "minio_secret_key",
+                    "neo4j_password",
+                    "model_server_token",
+                )
                 if getattr(self, name) == _EXAMPLE or len(getattr(self, name)) < 16
             ]
             if len(self.jwt_secret) < 32:

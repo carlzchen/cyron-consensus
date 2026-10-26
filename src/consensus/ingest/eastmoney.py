@@ -23,8 +23,8 @@ from consensus.core.log import logger
 
 LIST_URL = "https://reportapi.eastmoney.com/report/list"
 PDF_URL_TEMPLATE = "https://pdf.dfcfw.com/pdf/H3_{}_1.pdf"
-REPORT_ID_RE = re.compile(r"^[A-Z]{2}\d{8,30}$")
-STOCK_CODE_RE = re.compile(r"^\d{6}$")
+REPORT_ID_RE = re.compile(r"[A-Z]{2}[0-9]{8,30}")
+STOCK_CODE_RE = re.compile(r"[0-9]{6}")
 PAGE_SIZE = 100
 LAST_REQUEST_KEY = "ingest:last_em"
 
@@ -146,11 +146,11 @@ def _authors(value: Any) -> tuple[EmAuthor, ...]:
 def parse_row(row: dict[str, Any], current_year: int) -> EmReport | None:
     """Normalize one `data[]` row. Invalid identity (infoCode / stockCode) -> None (logged, skipped)."""
     code = _text(row.get("stockCode")) or ""
-    if not STOCK_CODE_RE.match(code):
+    if not STOCK_CODE_RE.fullmatch(code):
         logger.warning("eastmoney: skip row with invalid stockCode {!r}", row.get("stockCode"))
         return None
     info_code = _text(row.get("infoCode")) or ""
-    if not REPORT_ID_RE.match(info_code):
+    if not REPORT_ID_RE.fullmatch(info_code):
         logger.warning("eastmoney: skip row with invalid infoCode {!r}", row.get("infoCode"))
         return None
     report_date = _date(row.get("publishDate"))
@@ -269,7 +269,7 @@ def _params(stock_code: str, start: date, end: date, page_no: int) -> dict[str, 
 
 def fetch_reports(stock_code: str, start: date, end: date) -> list[EmReport]:
     """All reports for one stock in [start, end] (pages until TotalPage; per page retried 5 times)."""
-    if not STOCK_CODE_RE.match(stock_code):
+    if not STOCK_CODE_RE.fullmatch(stock_code):
         raise ValueError(f"invalid stock code {stock_code!r}")
     first = _get_json(_params(stock_code, start, end, 1))
     _, reports = parse_payload(first)

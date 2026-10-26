@@ -21,7 +21,8 @@ from consensus.core.timeutil import today_cn, utcnow
 from consensus.core.watch import parse_set
 from consensus.pipeline import repo
 
-REPORT_ID_RE = re.compile(r"^[A-Z]{2}\d{8,30}$")
+REPORT_ID_RE = re.compile(r"[A-Z]{2}[0-9]{8,30}")
+STOCK_CODE_RE = re.compile(r"[0-9]{6}")
 PDF_HOST = "pdf.dfcfw.com"
 MAX_PDF_BYTES = 50 * 1024 * 1024
 DOWNLOAD_TIMEOUT_S = 60.0
@@ -32,6 +33,19 @@ RATE_LIMIT_KEY = "pipeline:last_pdf"
 
 def _error_text(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"[:1000]
+
+
+def _validated_report_key(stock_code: str, report_id: str) -> str:
+    """Build the MinIO key only for validated identities (constitution 15).
+
+    `core.storage.report_key` concatenates both parts into an object key; a newline or Unicode digit that slipped
+    past a `$`-anchored `\\d` pattern would create a different/stray key, so fullmatch both segments first.
+    """
+    if not STOCK_CODE_RE.fullmatch(stock_code):
+        raise AppError(ErrorCode.VALIDATION_ERROR, f"invalid stock code: {stock_code!r}", 400)
+    if not REPORT_ID_RE.fullmatch(report_id):
+        raise AppError(ErrorCode.VALIDATION_ERROR, f"invalid report_id: {report_id!r}", 400)
+    return storage.report_key(stock_code, report_id)
 
 
 def _allowed_pdf_url(url: str | None) -> bool:
@@ -74,7 +88,7 @@ def enqueue_pending() -> int:
 
 def download_report(report_id: str) -> str:
     """pending -> downloading -> downloaded (+MinIO) and enqueue parse_report, or download_failed."""
-    if not REPORT_ID_RE.match(report_id):
+    if not REPORT_ID_RE.fullmatch(report_id):
         logger.warning("download_report ignored invalid report_id={}", report_id)
         return "skipped"
     if not repo.claim(report_id, "pending", "downloading"):
@@ -113,7 +127,7 @@ def download_report(report_id: str) -> str:
         logger.warning("download failed report_id={} error={}", report_id, _error_text(exc))
         return "download_failed"
 
-    key = storage.report_key(str(row["stock_code"]), report_id)
+    key = _validated_report_key(str(row["stock_code"]), report_id)
     try:
         sha256 = storage.put_pdf(key, content)
     except Exception as exc:
@@ -136,7 +150,7 @@ def _copy_duplicate(report_id: str, sha256: str) -> dict[str, Any] | None:
 
 def parse_report(report_id: str) -> str:
     """downloaded -> parsing -> parsed (Mongo parsed_docs) and enqueue extract_report."""
-    if not REPORT_ID_RE.match(report_id):
+    if not REPORT_ID_RE.fullmatch(report_id):
         logger.warning("parse_report ignored invalid report_id={}", report_id)
         return "skipped"
     if not repo.claim(report_id, "downloaded", "parsing"):
@@ -162,7 +176,7 @@ def parse_report(report_id: str) -> str:
                 enqueue("consensus.extract.extract_report", report_id=report_id)
             return "parsed"
 
-    key = str(row.get("pdf_object_key") or storage.report_key(str(row["stock_code"]), report_id))
+    key = str(row.get("pdf_object_key") or _validated_report_key(str(row["stock_code"]), report_id))
     try:
         pdf = storage.get_object(key)
     except Exception as exc:
