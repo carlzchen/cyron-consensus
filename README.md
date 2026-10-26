@@ -196,7 +196,7 @@ make backup      # 导出 MySQL + MongoDB（down -v 之前先备份）
 
 以下数字来自仓库静态统计，不是覆盖率：
 
-- `grep -r "def test_" tests | wc -l` → **454** 个 Python 测试函数。
+- `grep -r "def test_" tests | wc -l` → **454** 个 Python 测试函数（参数化展开后 `make ci` 实际运行 565 个）。
 - `web/src/**/__tests__/*.spec.ts` → **108** 个 `it()` 前端用例。
 - `native/model_server/tests` 另有 **17** 个模型服务测试函数。
 - 仓库没有提交覆盖率数字；不要把它理解成行覆盖率或需求覆盖率。
@@ -244,7 +244,7 @@ make backup      # 导出 MySQL + MongoDB（down -v 之前先备份）
 - **信号研究不是策略业绩**：样本只有设计上的约 2 年、使用当前沪深 300 成分股（有幸存者偏差）、未扣交易成本；东方财富按当前年份重排预测，早期财年的预测可能缺失。页面和结果里都要求写明这些 caveat。
 - **实体链接是精确匹配**：公司名走 A 股代码表 + 别名表，多个或零个匹配就保留文本、不写 `linked_code`；不用模型做同名消歧。主题限定在 `contracts/rulesets/themes.yaml` 的 40 个主题内，不允许模型自造。
 - **评级映射不猜**：映射表里没有的写法会得到 `rating_norm = null`，原文保留，进入管理页的“待补充映射”列表。
-- **已知安全取舍**：SSE 的 token 通过查询参数传递（Nginx 关闭访问日志），`/docs` 在内网部署中保留；没有做短期一次性票据和多租户隔离。这些取舍记录在 `planning/decisions.md` 的 X12 / X21。
+- **已知安全取舍**：SSE 的 token 通过查询参数传递（uvicorn 以 --no-access-log 运行、Nginx 只记录不含查询串的 URI，避免 token 进日志），`/docs` 在内网部署中保留；没有做短期一次性票据和多租户隔离。这些取舍记录在 `planning/decisions.md` 的 X12 / X21。
 - **UAT 需要你自己跑**：`planning/uat-checklist.md` 是验收清单，仓库不附带某一次完整 UAT 的通过记录；请按自己的数据环境和实际结果判断。
 
 ---
@@ -528,7 +528,7 @@ This is a runnable local portfolio project, not a production system. The followi
 - **Signal research is not strategy performance**: the design has about a 2-year sample, uses current CSI 300 constituents (survivorship bias), ignores transaction costs, and Eastmoney re-ranks forecasts by the current year, so early fiscal years may be missing. The UI and results require these caveats.
 - **Entity linking is exact-match**: company names go through the A-share code table and an alias table; zero or multiple matches keep the raw text and leave `linked_code` null. No model-based name disambiguation. Themes are limited to the 40 in `contracts/rulesets/themes.yaml`; the model may not invent new ones.
 - **Unmapped ratings are not guessed**: a raw rating absent from the mapping table becomes `rating_norm = null`, keeps its raw text, and appears in the admin “unmapped ratings” list.
-- **Known security trade-offs**: SSE passes its token via query parameter (Nginx access logging is off), `/docs` remains exposed in the internal deployment, and there is no short-lived ticket or multi-tenant isolation. These are recorded in `planning/decisions.md` X12 / X21.
+- **Known security trade-offs**: SSE passes its token via query parameter (uvicorn runs with --no-access-log and Nginx logs only the query-less URI, so the token stays out of logs), `/docs` remains exposed in the internal deployment, and there is no short-lived ticket or multi-tenant isolation. These are recorded in `planning/decisions.md` X12 / X21.
 - **UAT is yours to run**: `planning/uat-checklist.md` is the acceptance checklist; the repo does not include a record of a complete UAT run. Judge it against your own data environment and results.
 
 ---
