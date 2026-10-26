@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { useRoute, useRouter } from 'vue-router'
 import { ApiError, type Schemas } from '@/api/client'
 import ReportPage from '../index.vue'
 
@@ -31,19 +32,31 @@ vi.mock('@/api/client', () => {
   }
 })
 
-const routerMock = vi.hoisted(() => ({
-  route: {
+// A reactive route so the page's `?page=` watcher can be exercised (back/forward).
+vi.mock('vue-router', async () => {
+  const { reactive } = await import('vue')
+  const route = reactive({
     query: {} as Record<string, string | string[]>,
     params: {} as Record<string, string>,
-  },
-  push: vi.fn(),
-  replace: vi.fn(() => Promise.resolve()),
-}))
+  })
+  const router = {
+    push: vi.fn(),
+    replace: vi.fn(() => Promise.resolve()),
+  }
+  return {
+    useRoute: () => route,
+    useRouter: () => router,
+  }
+})
 
-vi.mock('vue-router', () => ({
-  useRoute: () => routerMock.route,
-  useRouter: () => ({ push: routerMock.push, replace: routerMock.replace }),
-}))
+interface MockRoute {
+  query: Record<string, string | string[]>
+  params: Record<string, string>
+}
+interface MockRouter {
+  push: ReturnType<typeof vi.fn>
+  replace: ReturnType<typeof vi.fn>
+}
 
 const REPORT_ID = 'AB2026102600001'
 
@@ -199,8 +212,12 @@ const stubs = {
   'el-link': { template: '<a><slot /></a>', props: ['type', 'underline'] },
 }
 
+const wrappers: VueWrapper[] = []
+
 function mountPage() {
-  return mount(ReportPage, { props: { id: REPORT_ID }, global: { stubs } })
+  const wrapper = mount(ReportPage, { props: { id: REPORT_ID }, global: { stubs } })
+  wrappers.push(wrapper)
+  return wrapper
 }
 
 function mockApi(detail: ReportDetail) {
@@ -210,12 +227,24 @@ function mockApi(detail: ReportDetail) {
   })
 }
 
+function pagePaths(): string[] {
+  return apiGet.mock.calls
+    .map(([path]) => String(path))
+    .filter((path) => path.includes('/pages/'))
+}
+
 beforeEach(() => {
   apiGet.mockReset()
-  routerMock.route.query = {}
-  routerMock.push.mockReset()
-  routerMock.replace.mockReset()
-  routerMock.replace.mockImplementation(() => Promise.resolve())
+  const route = useRoute() as unknown as MockRoute
+  const router = useRouter() as unknown as MockRouter
+  route.query = {}
+  router.push.mockReset()
+  router.replace.mockReset()
+  router.replace.mockImplementation(() => Promise.resolve())
+})
+
+afterEach(() => {
+  while (wrappers.length) wrappers.pop()?.unmount()
 })
 
 describe('report detail page', () => {
@@ -311,6 +340,7 @@ describe('report detail page', () => {
   })
 
   it('loads getReportPage(page) into the right panel when a point page is clicked (AC3)', async () => {
+    const router = useRouter() as unknown as MockRouter
     mockApi(makeReport())
     const wrapper = mountPage()
     await flushPromises()
@@ -323,7 +353,7 @@ describe('report detail page', () => {
     expect(apiGet).toHaveBeenCalledWith(`/reports/${REPORT_ID}/pages/5`)
     expect(wrapper.get('[data-test="page-panel-title"]').text()).toContain('p.5 / 12')
     expect(wrapper.get('[data-test="page-text"]').text()).toBe('第5页原文内容')
-    expect(routerMock.replace).toHaveBeenCalledTimes(1)
+    expect(router.replace).toHaveBeenCalledTimes(1)
 
     await wrapper.get('[data-test="point-group-bear"] [data-test="point-page"]').trigger('click')
     await flushPromises()
@@ -334,7 +364,8 @@ describe('report detail page', () => {
   })
 
   it('reads the initial page panel from ?page=', async () => {
-    routerMock.route.query = { page: '3' }
+    const route = useRoute() as unknown as MockRoute
+    route.query = { page: '3' }
     mockApi(makeReport())
 
     const wrapper = mountPage()
@@ -342,6 +373,34 @@ describe('report detail page', () => {
 
     expect(apiGet).toHaveBeenCalledWith(`/reports/${REPORT_ID}/pages/3`)
     expect(wrapper.get('[data-test="page-text"]').text()).toBe('第3页原文内容')
+  })
+
+  it('reloads the page panel when ?page= changes back and forward', async () => {
+    const route = useRoute() as unknown as MockRoute
+    mockApi(makeReport())
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(pagePaths()).toEqual([])
+    expect(wrapper.find('[data-test="page-hint"]').exists()).toBe(true)
+
+    route.query = { page: '3' }
+    await flushPromises()
+    expect(apiGet).toHaveBeenCalledWith(`/reports/${REPORT_ID}/pages/3`)
+    expect(pagePaths().at(-1)).toBe(`/reports/${REPORT_ID}/pages/3`)
+    expect(wrapper.get('[data-test="page-text"]').text()).toBe('第3页原文内容')
+
+    route.query = { page: '9' }
+    await flushPromises()
+    expect(pagePaths().at(-1)).toBe(`/reports/${REPORT_ID}/pages/9`)
+    expect(wrapper.get('[data-test="page-text"]').text()).toBe('第9页原文内容')
+    expect(wrapper.get('[data-test="page-panel-title"]').text()).toContain('p.9 / 12')
+
+    route.query = { page: '3' }
+    await flushPromises()
+    expect(pagePaths().at(-1)).toBe(`/reports/${REPORT_ID}/pages/3`)
+    expect(wrapper.get('[data-test="page-text"]').text()).toBe('第3页原文内容')
+    expect(wrapper.get('[data-test="page-panel-title"]').text()).toContain('p.3 / 12')
   })
 
   it('shows only metadata for an unparsed report (page_count=null)', async () => {
