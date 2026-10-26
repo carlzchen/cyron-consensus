@@ -120,6 +120,22 @@ def test_parse_falls_back_to_docling(
     assert backend.calls == [("parse", "mineru"), ("parse", "docling")]
 
 
+def test_parse_prefers_docling_when_requested(
+    client: TestClient, backend: FakeBackend, parsed: ParsedDocument
+) -> None:
+    backend.parse_results = {"docling": parsed}
+
+    response = client.post(
+        "/v1/parse",
+        headers=HEADERS,
+        files={"file": ("report.pdf", b"%PDF-1.4", "application/pdf")},
+        data={"prefer": "docling"},
+    )
+
+    assert response.status_code == 200
+    assert backend.calls == [("parse", "docling")]
+
+
 def test_parse_returns_502_when_both_parsers_fail(client: TestClient, backend: FakeBackend) -> None:
     backend.parse_results = {
         "mineru": RuntimeError("mineru exploded"),
