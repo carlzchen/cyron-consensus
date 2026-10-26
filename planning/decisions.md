@@ -90,3 +90,17 @@
   pipe.py 的 worker 启动和 run() 都显式设置 `PWD=<cwd>`、worker stdin 用 DEVNULL；同样修补模板 ~/PycharmProjects/agent-pipeline
 - 预防：每次派发后 3 分钟检查主仓库 `git status` 是否干净
 - 重新考虑：opencode 再次改变目录解析方式时
+
+### X15 · 2026-10-26 · wave 1 门禁大面积失败（测试基础设施）
+- 现象：25 个任务中 11 个 blocked、9 个门禁失败；worker 自己的测试全绿，失败都在 tests/core 的集成测试
+- 根因（worker 的 blocked.md 诊断正确）：① 3 个门禁 + 十几个 worker 同时起 Mongo / Neo4j / MinIO 容器，Docker VM 8 GB OOM（exit 137）；
+  ② MongoDbContainer 带 root 用户时，初始化阶段的临时 mongod 让就绪判定竞态（Connection reset by peer）；③ RedisSaver 测试第二个实例漏了 setup()
+- 处理：Mongo、MinIO 也改为共享测试容器（make test-infra），私有回退改为 ping 就绪；测试补 setup()，brief README 写明每个 saver 都要 setup()；
+  派发并行降为 --parallel 10 --gate-parallel 2
+- 另：T07 发现执业证书编号是 S + 13 位（契约写成 12 位）→ 新增迁移 0003（0001 已推送，不能改）和 schema 修正
+
+### X16 · 2026-10-26 · 问答流式输出与「先校验再展示」的冲突
+- 问题：/qa 按 spec 流式发 token，但 token 在校验之前已经显示（constitution 8）
+- 方案：A 不流式，校验后一次性返回；B 继续流式，但前端把流式文本标为「草稿·校验中」（灰色），done 到达后用 done.answer 整体替换；fallback 时显示 fallback 文本
+- 决定：B（用户体验 + 规则 8 的实质：未校验内容不作为答案呈现）
+- 重新考虑：用户反馈草稿闪烁干扰阅读时改为 A
