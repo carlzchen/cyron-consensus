@@ -21,7 +21,7 @@
 - prompt 文件 `extract/prompts/extract.v1.md`（你来写）：给前 6 页文本（每页加 `[第N页]` 标记）+ 主题代码表（contracts/rulesets/themes.yaml）。
 - 校验（spec §4.9）：每个 point / mention 的 quote 用 `core.verify.quote_in_page(quote, pages[page-1].text)` → verified；
   rating_raw 必须出现在 rating_page 文本里，否则丢弃并记 issue；target_price 必须 `number_in_text`；themes 不在表里的丢弃。
-- 分析师：按姓名匹配本报告 `report_analysts` 已有的分析师（东财元数据），匹配上且 sac_no 符合 `^S\d{12}$` → 回填 analysts.sac_no
+- 分析师：按姓名匹配本报告 `report_analysts` 已有的分析师（东财元数据），匹配上且 sac_no 符合 `^S\d{13}$` → 回填 analysts.sac_no
   （唯一冲突时忽略并记 issue）。匹配不上的不新建。
 ## 3. 实体链接（spec §4.8 第 4 步）
 别名表 `stock_aliases` + `stocks.name` 精确匹配规范化后的名称（NFKC、去空格、去「股份有限公司」等后缀）；唯一命中才写 linked_code；
