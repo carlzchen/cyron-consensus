@@ -31,7 +31,7 @@ THEMES_FILE = Path(__file__).resolve().parents[3] / "contracts" / "rulesets" / "
 MAX_PAGES = 6
 MAX_POINTS = 12
 MAX_MENTIONS = 30
-SAC_NO = re.compile(r"^S\d{12}$")
+SAC_NO = re.compile(r"^S\d{13}$")
 
 ISSUE_CODES = frozenset(
     {

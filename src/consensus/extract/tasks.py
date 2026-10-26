@@ -53,7 +53,7 @@ def _claim(report_id: str) -> dict[str, Any] | None:
         )
         if row is None or row["status"] != "parsed":
             return None
-        claimed = session.execute(
+        claimed = session.execute(  # type: ignore[attr-defined]
             text(
                 "UPDATE reports SET status = 'extracting', updated_at = :now "
                 "WHERE report_id = :r AND status = 'parsed'"
