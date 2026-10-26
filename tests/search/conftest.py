@@ -37,7 +37,8 @@ def seed_chunks(milvus: Any) -> Any:
             )
         client = vector.get_client()
         client.insert(vector.chunks_name(), rows)
-        client.flush(vector.chunks_name())
+        # Collections are created with consistency_level="Strong", so inserted rows are visible immediately.
+        # Do not flush here: flush is a slow RPC and is the main source of flakiness on the shared test container.
 
     return _seed
 
