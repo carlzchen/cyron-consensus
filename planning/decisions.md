@@ -12,3 +12,15 @@
 - 决定：A，仓库私有，建在当前 gh 登录账号 zechen981013 下（git 提交作者仍是 Cyrus72295）
 - 理由：与 cyron-veritas、cyron-nexus 同一系列；gh 只登录了这一个账号
 - 重新考虑：用户想换名字或换账号时
+
+### X02 · 2026-10-26 · 共享基础库 `consensus.core` 谁来写
+- 方案：A 作为 wave 1 任务派给 worker，其余模块对着 Protocol 写；B 规划者在骨架阶段直接实现并测试
+- 决定：B
+- 理由：core 是所有模块的地基（连接、事务、鉴权、LLM、模型客户端、校验、测试 fixture），跨模块的约定都在这里；cyron-nexus 的经验是共享文件出问题时多个 worker 会各自绕过。它不是业务逻辑，规划者写更稳
+- 重新考虑：core 需要大改时，作为单独任务派发
+
+### X03 · 2026-10-26 · briefs.user_id 外键 ON DELETE CASCADE 被 MySQL 拒绝
+- 方案：A 去掉生成列 active_user，改用应用层检查；B 外键改 RESTRICT
+- 决定：B（推送前修改 0001，未推送所以允许）
+- 理由：MySQL 禁止生成列的基列外键使用 CASCADE/SET NULL；用户只停用不删除，RESTRICT 符合语义；唯一约束保留在数据库层更可靠
+- 重新考虑：需要硬删除用户时

@@ -1,0 +1,44 @@
+# 40 investment themes the LLM may tag (spec §4.8). Codes are stable; 0002_seed migration mirrors this file
+# (a test asserts they match). Add themes only with a new migration.
+version: 1
+themes:
+  - {code: ai_compute, name: AI算力}
+  - {code: ai_application, name: AI应用}
+  - {code: semiconductor, name: 半导体}
+  - {code: semi_equipment, name: 半导体设备与材料}
+  - {code: consumer_electronics, name: 消费电子}
+  - {code: robotics, name: 机器人}
+  - {code: autonomous_driving, name: 智能驾驶}
+  - {code: ev, name: 新能源汽车}
+  - {code: battery, name: 动力与储能电池}
+  - {code: solar, name: 光伏}
+  - {code: wind, name: 风电}
+  - {code: power_grid, name: 电网与特高压}
+  - {code: nuclear, name: 核电}
+  - {code: low_altitude, name: 低空经济}
+  - {code: defense, name: 军工}
+  - {code: localization, name: 国产替代}
+  - {code: xinchuang, name: 信创}
+  - {code: data_element, name: 数据要素}
+  - {code: telecom, name: 通信与运营商}
+  - {code: overseas_expansion, name: 出海}
+  - {code: high_dividend, name: 高股息}
+  - {code: soe_reform, name: 国企改革与市值管理}
+  - {code: buyback, name: 回购与分红提升}
+  - {code: consumption_recovery, name: 消费复苏}
+  - {code: liquor, name: 白酒}
+  - {code: home_appliance, name: 家电以旧换新}
+  - {code: innovative_drug, name: 创新药}
+  - {code: medical_device, name: 医疗器械}
+  - {code: cxo, name: CXO}
+  - {code: real_estate, name: 地产链}
+  - {code: infrastructure, name: 基建}
+  - {code: nonferrous, name: 有色金属与资源}
+  - {code: gold, name: 黄金}
+  - {code: coal_energy, name: 煤炭与传统能源}
+  - {code: chemicals, name: 化工周期}
+  - {code: shipping, name: 航运与物流}
+  - {code: bank, name: 银行}
+  - {code: brokerage, name: 券商}
+  - {code: insurance, name: 保险}
+  - {code: anti_involution, name: 反内卷与供给侧}
