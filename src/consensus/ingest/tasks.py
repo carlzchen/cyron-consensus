@@ -98,8 +98,14 @@ def _universe_sync_body() -> dict[str, Any]:
     return {"stocks": count, "csi300": len(members), "aliases": alias_count}
 
 
-def _ingest_codes(codes: list[str], start: date, end: date, job_id: int | None) -> dict[str, Any]:
-    """Fetch + store every code; one bad stock is recorded in result.failed but does not fail the job."""
+def _ingest_codes(
+    codes: list[str], start: date, end: date, job_id: int | None, *, recompute_all: bool = False
+) -> dict[str, Any]:
+    """Fetch + store every code; one bad stock is recorded in result.failed but does not fail the job.
+
+    Backfill (recompute_all=True) enqueues recompute_stock for EVERY processed stock (AC5); incremental only for
+    stocks with new reports or rating/forecast changes.
+    """
     result: dict[str, Any] = {
         "stocks": len(codes),
         "reports": 0,
@@ -122,11 +128,12 @@ def _ingest_codes(codes: list[str], start: date, end: date, job_id: int | None) 
             entry["reports"] = stats.reports
             result["reports"] += stats.reports
             result["forecasts"] += stats.forecasts
-            if stats.changed_dates:
+            if recompute_all or stats.changed_dates:
+                recompute_start = min(stats.changed_dates) if stats.changed_dates else start
                 enqueue(
                     "consensus.analytics.recompute_stock",
                     stock_code=code,
-                    start=min(stats.changed_dates).isoformat(),
+                    start=recompute_start.isoformat(),
                 )
         result["per_stock"].append(entry)
         if job_id is not None:
@@ -144,7 +151,7 @@ def _backfill_body(
         codes = repo.list_csi300_codes()
     else:
         codes = list(stock_codes)
-    return _ingest_codes(codes, _start_date(start), today_cn(), job_id)
+    return _ingest_codes(codes, _start_date(start), today_cn(), job_id, recompute_all=True)
 
 
 def _incremental_key() -> str:
@@ -156,7 +163,7 @@ def _incremental_body(job_id: int | None, days: int) -> dict[str, Any]:
     start = end - timedelta(days=days)
     if repo.count_stocks() == 0:
         _universe_sync_body()
-    result = _ingest_codes(repo.list_csi300_codes(), start, end, job_id)
+    result = _ingest_codes(repo.list_csi300_codes(), start, end, job_id, recompute_all=False)
     if utcnow().astimezone(CN).hour < 12:
         enqueue("consensus.brief.generate_all")
     return result
@@ -169,22 +176,47 @@ def _prices_body(job_id: int | None, start: str | date | None) -> dict[str, Any]
     if not codes:
         _universe_sync_body()
         codes = repo.list_csi300_codes()
-    rows: list[tuple[str, str, date, Decimal]] = []
+    result: dict[str, Any] = {
+        "stocks": len(codes),
+        "prices": 0,
+        "index_rows": 0,
+        "per_stock": [],
+        "failed": [],
+    }
     total = len(codes) or 1
     for index, code in enumerate(codes, start=1):
         jobs.check_cancelled(job_id)
-        rows.extend(
-            (point.code, point.kind, point.trade_date, point.close)
-            for point in akshare_src.fetch_stock_hist(code, start_date, end)
-        )
+        entry: dict[str, Any] = {"code": code, "prices": 0, "error": None}
+        try:
+            points = akshare_src.fetch_stock_hist(code, start_date, end)
+            count = repo.upsert_prices(
+                [(point.code, point.kind, point.trade_date, point.close) for point in points]
+            )
+        except Exception as exc:  # one stock fails; the rest of the market still syncs
+            logger.warning("prices_sync: stock {} failed: {}", code, exc)
+            entry["error"] = f"{type(exc).__name__}: {exc}"
+            result["failed"].append(code)
+        else:
+            entry["prices"] = count
+            result["prices"] += count
+        result["per_stock"].append(entry)
         if job_id is not None:
             jobs.set_progress(job_id, int(index * 100 / (total + 1)), code)
-    index_points = akshare_src.fetch_index_hist(INDEX_CODE, start_date, end)
-    rows.extend((p.code, p.kind, p.trade_date, p.close) for p in index_points)
+    try:
+        index_points = akshare_src.fetch_index_hist(INDEX_CODE, start_date, end)
+        index_count = repo.upsert_prices(
+            [(point.code, point.kind, point.trade_date, point.close) for point in index_points]
+        )
+    except Exception as exc:
+        logger.warning("prices_sync: index {} failed: {}", INDEX_CODE, exc)
+        result["index_error"] = f"{type(exc).__name__}: {exc}"
+        result["failed"].append(INDEX_CODE)
+    else:
+        result["index_rows"] = index_count
+        result["prices"] += index_count
     if job_id is not None:
         jobs.set_progress(job_id, 100, INDEX_CODE)
-    count = repo.upsert_prices(rows)
-    return {"stocks": len(codes), "prices": count, "index_rows": len(index_points)}
+    return result
 
 
 @celery_app.task(name="consensus.ingest.universe_sync")

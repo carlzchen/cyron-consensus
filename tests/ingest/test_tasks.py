@@ -175,6 +175,25 @@ def test_ac4_upstream_500s_are_retried_then_stock_marked_failed(mysql, em_fixtur
     assert _scalar("SELECT COUNT(*) FROM reports WHERE stock_code = '000333'") == 1
 
 
+def test_backfill_enqueues_recompute_for_every_processed_stock(mysql, em_fixture, monkeypatch, fake_queue):
+    """AC5: backfill enqueues recompute_stock even when the report metadata did not change."""
+    factories.stock("000333", in_csi300=True)
+    report = _report_for(em_fixture, "000333")
+    tasks.store_reports([report])  # already in DB
+    monkeypatch.setattr(eastmoney, "fetch_reports", lambda code, start, end: [report])
+
+    result = tasks.backfill.run(
+        job_id=jobs.create("ingest_backfill", {}), start="2026-09-01", stock_codes=["000333"]
+    )
+
+    assert result["failed"] == []
+    recomputes = fake_queue.of("consensus.analytics.recompute_stock")
+    assert len(recomputes) == 1
+    assert recomputes[0]["stock_code"] == "000333"
+    # no changed reports -> fall back to the backfill window start
+    assert recomputes[0]["start"] == "2026-09-01"
+
+
 def test_backfill_result_shape_and_per_stock_counts(mysql, em_fixture, monkeypatch):
     factories.stock("000333", in_csi300=True)
     monkeypatch.setattr(eastmoney, "fetch_reports", lambda code, start, end: _sample_reports(em_fixture)[:2])
@@ -233,6 +252,40 @@ def test_ac6_prices_sync_writes_stock_and_index_closes(mysql, em_fixture, monkey
         {"d": date(2026, 9, 1)},
     )
     assert again == Decimal("87.490000")
+
+
+def test_prices_sync_one_failing_stock_does_not_abort_the_run(mysql, em_fixture, monkeypatch):
+    """Review: per-stock failure is recorded in result and the rest of the market still syncs."""
+    factories.stock("000001", "平安银行", in_csi300=True)
+    factories.stock("000333", "美的集团", in_csi300=True)
+    stock_records = em_fixture("hist_qfq_000333.json")["records"]
+    index_records = em_fixture("index_hist_000300.json")["records"]
+
+    def fake_stock_hist(code, start, end):
+        if code == "000333":
+            raise RuntimeError("history unavailable")
+        return [
+            dataclasses.replace(point, code=code)
+            for point in akshare_src.parse_hist(stock_records, code=code, kind="stock")
+        ]
+
+    def fake_index_hist(code, start, end):
+        return akshare_src.parse_hist(index_records, code=code, kind="index")
+
+    monkeypatch.setattr(akshare_src, "fetch_stock_hist", fake_stock_hist)
+    monkeypatch.setattr(akshare_src, "fetch_index_hist", fake_index_hist)
+
+    job_id = jobs.create("prices_sync", {})
+    result = tasks.prices_sync.run(job_id=job_id, start="2026-09-01")
+
+    assert result["failed"] == ["000333"]
+    assert result["stocks"] == 2
+    assert result["prices"] == 66  # 33 rows for 000001 + 33 index rows
+    assert result["index_rows"] == 33
+    assert jobs.get(job_id)["status"] == "succeeded"
+    assert _scalar("SELECT COUNT(*) FROM prices WHERE code = '000001' AND kind = 'stock'") == 33
+    assert _scalar("SELECT COUNT(*) FROM prices WHERE code = '000333'") == 0
+    assert _scalar("SELECT COUNT(*) FROM prices WHERE code = '000300' AND kind = 'index'") == 33
 
 
 # ------------------------------------------------------------------ incremental
