@@ -74,6 +74,26 @@ def test_ac5_fwd_lookback_below_threshold_drops_the_stock_from_the_cross_section
     assert set(panel["fy"]) == {2024}
 
 
+def test_edge_blended_pair_with_fewer_than_three_brokers_has_no_signal(
+    mysql: str,
+) -> None:
+    _days, t, _next_t, lookback, codes = _seed_market()
+    for i, code in enumerate(codes[:24]):
+        _snapshots(code, t, lookback, 1.0 + 0.01 * i)
+
+    # Both calendar years exist at both dates, but 2024 has 2 brokers and 2025 has 1.
+    # The blended path requires >= 3 brokers for BOTH years -> no signal, no fallback.
+    for fy, n in ((2024, 2), (2025, 1)):
+        factories.snapshot(codes[24], lookback, "1.0", fiscal_year=fy, n=n)
+        factories.snapshot(codes[24], t, "1.1", fiscal_year=fy, n=n)
+
+    panel = data.rev_mom_panel(MONTH_FROM, MONTH_TO)
+
+    assert codes[24] not in set(panel["stock_code"])
+    assert len(panel) == 24
+    assert set(panel["month"]) == {"2024-10"}
+
+
 def test_edge_target_fiscal_year_with_fewer_than_three_brokers_has_no_signal(
     mysql: str,
 ) -> None:

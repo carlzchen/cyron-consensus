@@ -3,6 +3,7 @@
 Target fiscal year rule (README 「评审修订」, spec §4.7):
   * rev_mom uses the same calendar-year pair (t.year, t.year + 1) at both t and t-63,
     each blended with its own date weight; rev_mom = fwd(t) / fwd(t-63) - 1.
+    The blended pair is only used when BOTH years have >= 3 brokers at BOTH dates.
   * if either calendar year is missing, fall back to the earliest fiscal year >= FY1(t)
     that has >= 3 brokers at BOTH t and t-63, and use that single year at both dates.
   * |fwd(t-63)| < 0.01 -> that stock has no signal in that month.
@@ -167,6 +168,15 @@ def rev_mom_panel(date_from: date | None = None, date_to: date | None = None) ->
             pair_l = {y: snap_l[(code, y)][0] for y in years if (code, y) in snap_l}
             used_fy: int
             if len(pair_t) == 2 and len(pair_l) == 2:
+                # The blended pair is only usable when BOTH fiscal years have >= 3 brokers
+                # at BOTH t and t-63; otherwise this stock has no signal in this month.
+                covered = all(
+                    snap_t[(code, y)][1] >= FALLBACK_MIN_BROKERS
+                    and snap_l[(code, y)][1] >= FALLBACK_MIN_BROKERS
+                    for y in years
+                )
+                if not covered:
+                    continue
                 fwd_t = _blend(t, pair_t, years)
                 fwd_l = _blend(lookback, pair_l, years)
                 used_fy = t.year

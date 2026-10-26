@@ -128,8 +128,8 @@ def dedupe_events(
 ) -> list[tuple[str, date, int]]:
     """Map event dates to the first trading day on/after them and drop repeated upgrades.
 
-    ``window`` counts trading-day steps: a second upgrade for the same stock within
-    ``window`` steps of the previous kept upgrade is ignored (same stock 5 个交易日内只保留第一个).
+    ``window`` counts trading-day steps: a second upgrade for the same stock at most
+    ``window`` steps after the previous kept upgrade is ignored (same stock 5 个交易日内只保留第一个).
     """
     if len(trading_days) == 0 or events is None or len(events) == 0:
         return []
