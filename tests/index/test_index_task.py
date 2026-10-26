@@ -133,8 +133,12 @@ def test_index_report_writes_all_chunks_verified_points_and_enqueues_changes(
 
     index_report.run(rid)
 
+    with session_scope() as s:
+        seeded_broker = int(
+            s.execute(text("SELECT broker_id FROM reports WHERE report_id = :r"), {"r": rid}).scalar_one()
+        )
     expected = chunk_document(
-        ReportMeta(report_id=rid, stock_code=STOCK_CODE, broker_id=1, report_date=20260910),
+        ReportMeta(report_id=rid, stock_code=STOCK_CODE, broker_id=seeded_broker, report_date=20260910),
         _parsed_doc()["blocks"],
     )
     assert len(expected) > 0
@@ -150,7 +154,7 @@ def test_index_report_writes_all_chunks_verified_points_and_enqueues_changes(
         assert row["text"]
         assert row["report_id"] == rid
         assert row["stock_code"] == STOCK_CODE
-        assert row["broker_id"] == 1
+        assert row["broker_id"] == seeded_broker
         assert row["report_date"] == 20260910
 
     # only verified = 1 points are projected
