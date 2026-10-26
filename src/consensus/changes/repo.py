@@ -13,9 +13,7 @@ from consensus.core.timeutil import utcnow
 
 PREV_WINDOW_DAYS = 365
 
-_REPORT_COLS = (
-    "report_id, stock_code, broker_id, report_date, status, index_status, changes_status"
-)
+_REPORT_COLS = "report_id, stock_code, broker_id, report_date, status, index_status, changes_status"
 _POINT_COLS = "point_id, report_id, stock_code, broker_id, report_date, idx, kind, text, quote, page"
 
 
@@ -85,9 +83,7 @@ def successor_report(report: dict[str, Any]) -> dict[str, Any] | None:
 def verified_points(report_id: str) -> list[dict[str, Any]]:
     with session_scope() as s:
         rows = s.execute(
-            text(
-                f"SELECT {_POINT_COLS} FROM points WHERE report_id = :rid AND verified = 1 ORDER BY idx"
-            ),
+            text(f"SELECT {_POINT_COLS} FROM points WHERE report_id = :rid AND verified = 1 ORDER BY idx"),
             {"rid": report_id},
         ).mappings()
         return [dict(r) for r in rows]
@@ -118,9 +114,7 @@ def replace_changes(report_id: str, rows: Sequence[dict[str, Any]]) -> None:
         if rows:
             s.execute(text(sql), list(rows))
         s.execute(
-            text(
-                "UPDATE reports SET changes_status = 'done', updated_at = :now WHERE report_id = :rid"
-            ),
+            text("UPDATE reports SET changes_status = 'done', updated_at = :now WHERE report_id = :rid"),
             {"now": now, "rid": report_id},
         )
 
@@ -163,9 +157,7 @@ def baseline_is_report(report_id: str, prev_report_id: str) -> bool:
 
 def stock_exists(stock_code: str) -> bool:
     with session_scope() as s:
-        hit = s.execute(
-            text("SELECT 1 FROM stocks WHERE code = :code"), {"code": stock_code}
-        ).first()
+        hit = s.execute(text("SELECT 1 FROM stocks WHERE code = :code"), {"code": stock_code}).first()
     return hit is not None
 
 

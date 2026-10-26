@@ -219,7 +219,11 @@ def _run(report: Row) -> int:
     model = get_model_client()
     for point in points:
         dense = model.embed([str(point["text"])])[0].dense
-        match = _match_point(point, str(prev["report_id"]), dense) if prev is not None else _Match(None, None, "new")
+        match = (
+            _match_point(point, str(prev["report_id"]), dense)
+            if prev is not None
+            else _Match(None, None, "new")
+        )
         if match.prev is not None:
             matched.add(str(match.prev["point_id"]))
         rows.append(_new_row(point, report, prev, baseline, match, _is_unique(point, report, dense)))

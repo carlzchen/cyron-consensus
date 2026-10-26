@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from consensus.changes.tasks import changes_report
+
 from . import helpers
 
 pytestmark = pytest.mark.integration
@@ -35,9 +36,7 @@ def _setup_report(
     index_status: str = "done",
 ) -> tuple[str, list[str]]:
     """points: (idx, kind, text, page). Returns (report_id, point_ids)."""
-    report_id = helpers.make_report(
-        STOCK, broker_id, report_date, status=status, index_status=index_status
-    )
+    report_id = helpers.make_report(STOCK, broker_id, report_date, status=status, index_status=index_status)
     info = {
         "report_id": report_id,
         "stock_code": STOCK,
@@ -72,7 +71,7 @@ def test_same_new_dropped_rows_and_snapshots(
         broker,
         date(2026, 9, 10),
         [
-            (0, "bull", "海外收入持续增长", 2),
+            (0, "bull", "海外收入增长持续", 2),
             (1, "bull", "新产品放量", 4),
             (2, "bull", "渠道扩张", 5),
         ],
@@ -146,9 +145,7 @@ def test_no_previous_report_is_baseline_none(
     assert fake_llm.calls == []
 
 
-def test_unique_view_flag_against_other_brokers(
-    mysql: str, milvus: Any, fake_models: Any
-) -> None:
+def test_unique_view_flag_against_other_brokers(mysql: str, milvus: Any, fake_models: Any) -> None:
     """AC3: no similar point from another broker in 90 days -> is_unique_view=1."""
     own_broker = helpers.factories.broker("国信证券")
     other_broker = helpers.factories.broker("中信证券")
@@ -300,9 +297,7 @@ def test_unverified_points_do_not_participate_or_write_rows(
     assert rows[f"dropped:{prev_ok}"]["prev_point_id"] == prev_ok
 
 
-def test_previous_report_outside_365_days_is_ignored(
-    mysql: str, milvus: Any, fake_models: Any
-) -> None:
+def test_previous_report_outside_365_days_is_ignored(mysql: str, milvus: Any, fake_models: Any) -> None:
     """edge: a report 366 days earlier is not a baseline; exactly 365 days is."""
     broker = helpers.factories.broker("国信证券")
     _setup_report(

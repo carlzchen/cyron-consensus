@@ -26,7 +26,9 @@ def get_unique_views(
     _user: CurrentUser = Depends(current_user),
 ) -> list[dict]:
     if not repo.stock_exists(stock_code):
-        raise AppError(ErrorCode.STOCK_NOT_FOUND, f"stock {stock_code} not found", 404, {"stock_code": stock_code})
+        raise AppError(
+            ErrorCode.STOCK_NOT_FOUND, f"stock {stock_code} not found", 404, {"stock_code": stock_code}
+        )
     until = today_cn()
     since = until - timedelta(days=days)
     return repo.unique_views(stock_code, since, until)

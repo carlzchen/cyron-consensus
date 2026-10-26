@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from consensus.changes.tasks import changes_report
+
 from . import helpers
 
 pytestmark = pytest.mark.integration
