@@ -419,6 +419,47 @@ def test_first_movers_requires_more_than_three_percent(mysql, api_client, make_u
     assert body == []
 
 
+@time_machine.travel("2026-10-26 10:00:00+08:00", tick=False)
+def test_first_movers_direction_comes_from_opening_candidate(mysql, api_client, make_user, auth_headers):
+    """Merged endpoints may oscillate; direction/pct stay those of the opening t vs t-10 move."""
+    factories.stock("000333")
+    days = _weekdays(date(2026, 9, 1), 16)
+    for d in days:
+        factories.price("000300", d, "1", kind="index")
+    # t=10: +4% vs t-10 (opens the up episode). t=15: +3.75% vs t-10; the two
+    # intervals overlap, but the merged endpoints (100 -> 83) would point down.
+    factories.snapshot("000333", days[0], "100", fiscal_year=2026)
+    factories.snapshot("000333", days[5], "80", fiscal_year=2026)
+    factories.snapshot("000333", days[10], "104", fiscal_year=2026)
+    factories.snapshot("000333", days[15], "83", fiscal_year=2026)
+
+    broker_id = factories.broker("国信证券")
+    report_id = factories.report("000333", broker_id, report_id="AP000000000000000501", report_date=days[14])
+    factories.revision(
+        report_id,
+        kind="eps_revision",
+        direction="up",
+        fiscal_year=2026,
+        old="100",
+        new="104",
+        change_pct="0.04",
+        event_date=days[14],
+    )
+
+    user = make_user()
+    body = api_client.get(
+        "/api/v1/stocks/000333/first-movers",
+        params={"date_from": days[0].isoformat(), "date_to": days[15].isoformat()},
+        headers=auth_headers(user),
+    ).json()
+    assert len(body) == 1
+    assert body[0]["window_start"] == days[0].isoformat()
+    assert body[0]["window_end"] == days[15].isoformat()
+    assert body[0]["direction"] == "up"
+    assert Decimal(body[0]["consensus_change_pct"]) == Decimal("0.04")
+    assert body[0]["broker_id"] == broker_id
+
+
 def test_history_invalid_date_range(mysql, api_client, make_user, auth_headers):
     factories.stock("000333")
     user = make_user()

@@ -221,6 +221,7 @@ class _Episode:
     start: date
     end: date
     direction: str
+    change: Decimal
 
 
 def first_movers(stock_code: str, date_from: date, date_to: date) -> list[dict[str, Any]]:
@@ -229,6 +230,8 @@ def first_movers(stock_code: str, date_from: date, date_to: date) -> list[dict[s
     Episodes are runs of trading days t whose FY1 eps consensus mean moved more than 3%
     versus t-10 trading days. Overlapping intervals (same direction) are merged; inside an
     episode the first broker revising that fiscal year in the same direction is returned.
+    Direction and consensus_change_pct come from the t vs t-10 candidate that opened the
+    episode (merged endpoints may oscillate and are only used for the window bounds).
     """
     fy = fiscal.fy1(date_from)
     # 10 trading days back from date_from never spans more than ~3 calendar weeks.
@@ -251,7 +254,7 @@ def first_movers(stock_code: str, date_from: date, date_to: date) -> list[dict[s
         )
         means: dict[date, Decimal] = {r["asof_date"]: r["mean"] for r in snap_rows}
 
-        candidates: list[tuple[date, date, str]] = []
+        candidates: list[tuple[date, date, Decimal, str]] = []
         for i in range(10, len(days)):
             t = days[i]
             if t < date_from or t > date_to:
@@ -262,24 +265,26 @@ def first_movers(stock_code: str, date_from: date, date_to: date) -> list[dict[s
                 continue
             change = (cur_mean - prev_mean) / abs(prev_mean)
             if abs(change) > THRESHOLD_3PCT:
-                candidates.append((prev, t, "up" if change > 0 else "down"))
+                candidates.append((prev, t, change, "up" if change > 0 else "down"))
 
         episodes: list[_Episode] = []
-        for prev, t, direction in candidates:
+        for prev, t, change, direction in candidates:
             current = episodes[-1] if episodes else None
             if current is not None and current.direction == direction and prev <= current.end:
                 current.end = t
             else:
-                episodes.append(_Episode(start=prev, end=t, direction=direction))
+                episodes.append(
+                    _Episode(
+                        start=prev,
+                        end=t,
+                        direction=direction,
+                        change=change.quantize(SIX_PLACES),
+                    )
+                )
 
         out: list[dict[str, Any]] = []
         for ep in episodes:
-            start_mean = means.get(ep.start)
-            end_mean = means.get(ep.end)
-            if start_mean is None or end_mean is None or abs(start_mean) < ZERO_01:
-                continue
-            change = ((end_mean - start_mean) / abs(start_mean)).quantize(SIX_PLACES)
-            direction = "up" if change > 0 else "down"
+            direction = ep.direction
             revision = (
                 s.execute(
                     text(
@@ -309,8 +314,8 @@ def first_movers(stock_code: str, date_from: date, date_to: date) -> list[dict[s
                     "fiscal_year": fy,
                     "window_start": ep.start.isoformat(),
                     "window_end": ep.end.isoformat(),
-                    "consensus_change_pct": dec(change),
-                    "direction": direction,
+                    "consensus_change_pct": dec(ep.change),
+                    "direction": ep.direction,
                     "broker_id": int(revision["broker_id"]),
                     "broker_name": revision["broker_name"],
                     "report_id": revision["report_id"],
