@@ -143,6 +143,8 @@ def extract_report(report_id: str) -> dict[str, Any] | None:
         table_forecasts = _table_forecasts(table)
         issues = _table_issues(table)
         if not getattr(table, "table_found", False) or not table_forecasts:
+            # the fallback records table_not_found itself; drop T06's copy to avoid a duplicate row
+            issues = [issue for issue in issues if issue.issue != "table_not_found"]
             fallback, fallback_issues = llm_extract.extract_forecast_fallback(
                 doc, _as_date(report["report_date"])
             )

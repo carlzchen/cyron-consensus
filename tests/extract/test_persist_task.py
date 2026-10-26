@@ -25,8 +25,9 @@ from consensus.core.db import session_scope
 from consensus.core.errors import AppError, ErrorCode
 from consensus.core.mongo import EXTRACTION_RAW, PARSED_DOCS
 from consensus.core.testing import factories as f
-from consensus.extract.llm_extract import Extraction
-from consensus.extract.persist import persist_extraction
+from consensus.core.timeutil import utcnow
+from consensus.extract.llm_extract import Extraction, Issue
+from consensus.extract.persist import _issue_row, persist_extraction
 from consensus.extract.tasks import extract_report
 
 pytestmark = pytest.mark.integration
@@ -531,3 +532,46 @@ def test_only_the_immediately_following_successor_is_reset(
     assert _report_row(nearest).changes_status == "pending"
     assert _report_row(farther).changes_status == "done"
     assert fake_queue.of("consensus.changes.changes_report") == [{"report_id": nearest}]
+
+
+def test_reextraction_clears_stale_pdf_target_price(
+    mysql: str, mongo_db: Any, fake_tables: SimpleNamespace, fake_llm: Any
+) -> None:
+    _seed(mongo_db)
+    with session_scope() as session:
+        session.execute(
+            text("UPDATE reports SET target_price = :p, target_price_source = 'pdf' WHERE report_id = :r"),
+            {"p": Decimal("80"), "r": MAIN},
+        )
+    fake_llm.json_responses["report_extraction"] = _llm_output()
+
+    extract_report.run(MAIN)
+
+    row = _report_row()
+    assert row.target_price is None
+    assert row.target_price_source is None
+
+
+def test_reextraction_keeps_eastmoney_target_price(
+    mysql: str, mongo_db: Any, fake_tables: SimpleNamespace, fake_llm: Any
+) -> None:
+    _seed(mongo_db)
+    with session_scope() as session:
+        session.execute(
+            text(
+                "UPDATE reports SET target_price = :p, target_price_source = 'eastmoney' WHERE report_id = :r"
+            ),
+            {"p": Decimal("90"), "r": MAIN},
+        )
+    fake_llm.json_responses["report_extraction"] = _llm_output()
+
+    extract_report.run(MAIN)
+
+    row = _report_row()
+    assert Decimal(str(row.target_price)) == Decimal("90")
+    assert row.target_price_source == "eastmoney"
+
+
+def test_unknown_issue_code_is_stored_as_schema_invalid() -> None:
+    row = _issue_row(MAIN, Issue("some.field", "mystery", "detail"), utcnow())
+    assert row["i"] == "schema_invalid"

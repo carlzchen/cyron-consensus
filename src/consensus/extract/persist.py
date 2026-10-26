@@ -51,7 +51,14 @@ class _Report:
 
 
 def _issue_row(report_id: str, issue: Issue, now: Any) -> dict[str, Any]:
-    code = issue.issue if issue.issue in ISSUE_CODES else "schema_invalid"
+    code = issue.issue
+    if code not in ISSUE_CODES:
+        logger.warning(
+            "unknown extraction issue code {!r} for report {}; storing schema_invalid",
+            issue.issue,
+            report_id,
+        )
+        code = "schema_invalid"
     return {
         "r": report_id,
         "f": str(issue.field)[:40],
@@ -349,6 +356,15 @@ def persist_extraction(
             assignments.append("target_price = :tp")
             assignments.append("target_price_source = 'pdf'")
             params["tp"] = extraction.target_price
+        else:
+            # a stale PDF target price must not survive a re-extraction that found none; eastmoney is kept
+            assignments.append(
+                "target_price = CASE WHEN target_price_source = 'pdf' THEN NULL ELSE target_price END"
+            )
+            assignments.append(
+                "target_price_source = CASE WHEN target_price_source = 'pdf' THEN NULL "
+                "ELSE target_price_source END"
+            )
         updated = session.execute(  # type: ignore[attr-defined]
             text(
                 f"UPDATE reports SET {', '.join(assignments)} WHERE report_id = :r AND status = 'extracting'"

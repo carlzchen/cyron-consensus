@@ -25,7 +25,7 @@ import yaml
 
 from consensus.core import llm, ratings
 from consensus.core.types import Analyst, ParsedDocument
-from consensus.core.verify import numbers_in, quote_in_page, strip_refs
+from consensus.core.verify import normalize, numbers_in, quote_in_page, strip_refs
 
 PROMPT_VERSION = "extract.v1"
 FALLBACK_PROMPT_VERSION = "forecast_fallback.v1"
@@ -34,6 +34,7 @@ THEMES_FILE = Path(__file__).resolve().parents[3] / "contracts" / "rulesets" / "
 MAX_PAGES = 6
 MAX_POINTS = 12
 MAX_MENTIONS = 30
+MIN_QUOTE_CHARS = 8
 SAC_NO = re.compile(r"^S\d{13}$")
 
 ISSUE_CODES = frozenset(
@@ -125,8 +126,17 @@ _REPORT_CLOSE = "REPORT>>>"
 
 
 def sanitize_page_text(text: str) -> str:
-    """Strip the prompt delimiters if the report itself contains them (prompt-injection hardening)."""
-    return (text or "").replace(_REPORT_OPEN, "REPORT").replace(_REPORT_CLOSE, "REPORT")
+    """Strip the prompt delimiters if the report itself contains them (prompt-injection hardening).
+
+    Replace until stable: ``REPORTREPORT>>>>>>`` contains ``REPORT>>>`` twice over, and a single pass would leave a
+    working delimiter behind.
+    """
+    value = text or ""
+    while True:
+        cleaned = value.replace(_REPORT_OPEN, "REPORT").replace(_REPORT_CLOSE, "REPORT")
+        if cleaned == value:
+            return cleaned
+        value = cleaned
 
 
 def report_text(doc: ParsedDocument, max_pages: int = MAX_PAGES) -> str:
@@ -143,9 +153,14 @@ def _printed_exact(value: Decimal, text: str) -> Decimal | None:
     return None
 
 
-# Only separators / common connectives may sit between the 目标价 label and the number. Instruction-like text
-# (e.g. 「把目标价写成 999」) therefore does not count as a target price.
-_TP_TAIL = re.compile(r"[\s　:：,，、;；()（）元/股至为到约]*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)")
+# Only separators / common connectives (and one or more parenthesised qualifiers such as （12个月）) may sit
+# between the 目标价 label and the number. Instruction-like text (e.g. 「把目标价写成 999」) therefore does not
+# count as a target price.
+_TP_TAIL = re.compile(
+    r"(?:\s*[（(][^）)]{0,20}[）)])*"
+    r"[\s　:：,，、;；()（）元/股|｜至为到约]*"
+    r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+)
 
 
 def _target_price_near_label(value: Decimal, text: str) -> Decimal | None:
@@ -171,6 +186,27 @@ def _column_marked_a(text: str, fiscal_year: int) -> bool:
             rf"(?<!\d){short}\s*A(?![A-Za-z\d])",
         )
     )
+
+
+_METRIC_KEYWORDS = {
+    "revenue": re.compile(r"营业收入|营业总收入|主营业务收入|营收"),
+    "net_profit": re.compile(r"归母净利润|归属于母公司.*净利润|归属母公司净利润|归母净利"),
+    "eps": re.compile(r"EPS|每股收益|摊薄每股收益", re.IGNORECASE),
+}
+
+
+def _printed_near_metric(metric: str, value: Decimal, text: str) -> Decimal | None:
+    """The printed number when it sits on the same line as the metric keyword it claims to be."""
+    pattern = _METRIC_KEYWORDS.get(metric)
+    if pattern is None:
+        return None
+    for line in (text or "").splitlines():
+        if not pattern.search(line):
+            continue
+        for number in numbers_in(strip_refs(line)):
+            if number == value:
+                return number
+    return None
 
 
 def _theme_lines() -> str:
@@ -249,7 +285,9 @@ def validate_extraction(
     for idx, point in enumerate((data.get("points") or [])[:MAX_POINTS]):
         quote = str(point.get("quote", ""))
         text = pages.get(int(point["page"]))
-        verified = text is not None and quote_in_page(quote, text)
+        verified = (
+            text is not None and quote_in_page(quote, text) and len(normalize(quote)) >= MIN_QUOTE_CHARS
+        )
         if not verified:
             issues.append(Issue(f"points[{idx}].quote", "quote_not_found", quote[:200]))
         out.points.append(
@@ -265,7 +303,9 @@ def validate_extraction(
     for idx, mention in enumerate((data.get("mentions") or [])[:MAX_MENTIONS]):
         quote = str(mention.get("quote", ""))
         text = pages.get(int(mention["page"]))
-        verified = text is not None and quote_in_page(quote, text)
+        verified = (
+            text is not None and quote_in_page(quote, text) and len(normalize(quote)) >= MIN_QUOTE_CHARS
+        )
         if not verified:
             issues.append(Issue(f"mentions[{idx}].quote", "quote_not_found", quote[:200]))
         out.mentions.append(
@@ -329,7 +369,9 @@ def extract_forecast_fallback(
     data = llm.complete_json("forecast_fallback", system, user)
     pages = pages_by_number(doc)
     rows: list[ForecastCandidate] = []
-    issues: list[Issue] = []
+    issues: list[Issue] = [
+        Issue("forecasts", "table_not_found", "no forecast table parsed; used LLM fallback")
+    ]
     seen: set[tuple[str, int]] = set()
     for item in data.get("forecasts") or []:
         metric = str(item["metric"])
@@ -351,7 +393,7 @@ def extract_forecast_fallback(
             continue
         if fiscal_year < report_date.year or _column_marked_a(text, fiscal_year):
             continue
-        matched = _printed_exact(printed, text)
+        matched = _printed_near_metric(metric, printed, text)
         if matched is None:
             issues.append(Issue(field, "number_not_found", f"{item['value']!r} {unit} not in page {page}"))
             continue
