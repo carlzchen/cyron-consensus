@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from datetime import date
 from typing import Any
 
@@ -193,3 +194,68 @@ def test_model_failure_maps_to_503_model_server_unavailable(
 
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "MODEL_SERVER_UNAVAILABLE"
+
+
+def test_search_keyword_only_signature_is_stable() -> None:
+    """evals imports search() in wave 2; every option must stay keyword-only with these defaults."""
+    signature = inspect.signature(service.search)
+    assert list(signature.parameters) == [
+        "query",
+        "mode",
+        "top_k",
+        "stock_codes",
+        "broker_ids",
+        "date_from",
+        "date_to",
+    ]
+    assert signature.parameters["query"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    for name in ("mode", "top_k", "stock_codes", "broker_ids", "date_from", "date_to"):
+        assert signature.parameters[name].kind is inspect.Parameter.KEYWORD_ONLY, name
+    assert signature.parameters["mode"].default == "hybrid_rerank"
+    assert signature.parameters["top_k"].default == 10
+    for name in ("stock_codes", "broker_ids", "date_from", "date_to"):
+        assert signature.parameters[name].default is None
+
+
+def test_rerank_length_mismatch_maps_to_502(
+    raw_client: Any,
+    fake_models: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [
+        {
+            "chunk_id": "AP202609101829204192:0",
+            "report_id": "AP202609101829204192",
+            "stock_code": "000333",
+            "broker_id": 1,
+            "report_date": 20260910,
+            "page_start": 1,
+            "page_end": 1,
+            "text": "美的海外毛利率提升",
+            "score": 0.03,
+        },
+        {
+            "chunk_id": "AP202609101829204192:1",
+            "report_id": "AP202609101829204192",
+            "stock_code": "000333",
+            "broker_id": 1,
+            "report_date": 20260910,
+            "page_start": 2,
+            "page_end": 2,
+            "text": "美的空调毛利率",
+            "score": 0.02,
+        },
+    ]
+    monkeypatch.setattr(search_repo, "hybrid_search", lambda *args, **kwargs: rows)
+
+    def _short(_query: str, _docs: list[str]) -> list[float]:
+        return [0.5]
+
+    fake_models.rerank = _short  # type: ignore[method-assign]
+    response = raw_client.post(
+        "/api/v1/search",
+        json={"query": "美的 海外 毛利率", "mode": "hybrid_rerank", "stock_codes": ["000333"]},
+    )
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "UPSTREAM_ERROR"

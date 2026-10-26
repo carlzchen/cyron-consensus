@@ -354,6 +354,8 @@ def stream_qa(citations: list[dict[str, Any]], system: str, user: str) -> Iterat
 
     issues = validate_answer(answer, citations)
     if issues:
+        # The draft above is unverified; the marker and the rewritten text are streamed for the UI only.
+        # done.answer below carries the verified text (or the fallback), never the draft + marker (X16).
         yield event("token", {"text": "\n\n（已修正）\n"})
         try:
             fixed = llm.complete_text(system, retry_user_message(user, answer, issues))

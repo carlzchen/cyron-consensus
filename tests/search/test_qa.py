@@ -49,6 +49,46 @@ def qa_seeded(api_client: Any, seed_chunks: Any, seed_report: Any) -> dict[str, 
     return {"reports": [rid_a, rid_b], "brokers": {bid_a: broker_a, bid_b: broker_b}}
 
 
+@pytest.fixture
+def qa_evidence(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Citations produced without Milvus/MySQL; retrieval is stubbed so SSE/LLM behaviour is isolated."""
+    hits = [
+        {
+            "chunk_id": "AP202609101829204192:0",
+            "report_id": "AP202609101829204192",
+            "stock_code": "000333",
+            "broker_id": 1,
+            "broker_name": "国信证券",
+            "report_date": date(2026, 9, 10),
+            "page_start": 3,
+            "page_end": 3,
+            "text": CHUNK_PROFIT,
+            "score": 0.03,
+            "rerank_score": 0.9,
+        },
+        {
+            "chunk_id": "AP202609111829204193:0",
+            "report_id": "AP202609111829204193",
+            "stock_code": "000333",
+            "broker_id": 2,
+            "broker_name": "中信证券",
+            "report_date": date(2026, 9, 12),
+            "page_start": 7,
+            "page_end": 7,
+            "text": CHUNK_REVENUE,
+            "score": 0.02,
+            "rerank_score": 0.8,
+        },
+    ]
+    citations = service.citations_from_hits(
+        hits,
+        titles={"AP202609101829204192": "美的集团深度报告", "AP202609111829204193": "美的集团跟踪报告"},
+    )
+    monkeypatch.setattr(service, "search", lambda *args, **kwargs: hits)
+    monkeypatch.setattr(service, "citations_from_hits", lambda *args, **kwargs: citations)
+    return citations
+
+
 def _parse_sse(response: Any) -> list[tuple[str, dict[str, Any]]]:
     events: list[tuple[str, dict[str, Any]]] = []
     name: str | None = None
@@ -71,7 +111,7 @@ def _parse_sse(response: Any) -> list[tuple[str, dict[str, Any]]]:
 def _ask(
     api_client: Any, headers: dict[str, str], payload: dict[str, Any]
 ) -> list[tuple[str, dict[str, Any]]]:
-    with api_client.stream("POST", "/api/v1/qa", headers=headers, json=payload) as response:
+    with api_client.stream("POST", "/api/v1/qa", headers=headers or {}, json=payload) as response:
         assert response.status_code == 200, response.text
         return _parse_sse(response)
 
@@ -136,6 +176,9 @@ def test_ac4_retry_fixes_unverified_numbers(
     assert done["verified"] is True
     assert done["fallback"] is False
     assert done["answer"] == GOOD_ANSWER
+    # The streamed draft and the retry marker are not part of done.answer (decision X16).
+    assert "已修正" not in done["answer"]
+    assert "99.9" not in done["answer"]
 
 
 def test_ac5_fallback_when_retry_still_fails(
@@ -277,3 +320,104 @@ def test_qa_model_failure_maps_to_503_model_server_unavailable(
 
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "MODEL_SERVER_UNAVAILABLE"
+
+
+# ---------------------------------------------------------------- SSE error / framing
+def test_sse_error_event_when_llm_fails_mid_stream(
+    raw_client: Any,
+    qa_evidence: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _broken_stream(_system: str, _user: str) -> Any:
+        yield "部分回答"
+        raise AppError(ErrorCode.LLM_UNAVAILABLE, "llm stream broke", 503)
+
+    monkeypatch.setattr(service.llm, "stream_text", _broken_stream)
+    events = _ask(
+        raw_client,
+        {},
+        {"question": "美的海外毛利率和营收情况如何？", "stock_codes": ["000333"]},
+    )
+
+    names = [name for name, _ in events]
+    assert names[0] == "evidence"
+    assert "token" in names
+    assert names[-1] == "error"
+    assert "done" not in names
+    error = events[-1][1]
+    assert error["error"]["code"] == "LLM_UNAVAILABLE"
+    assert error["error"]["message"] == "llm stream broke"
+
+
+def test_sse_error_event_when_llm_fails_during_retry(
+    raw_client: Any,
+    qa_evidence: list[dict[str, Any]],
+    fake_llm: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_llm.text_response = BAD_ANSWER  # first stream works but fails verification -> retry
+
+    def _broken_complete(_system: str, _user: str, **_kwargs: Any) -> str:
+        raise AppError(ErrorCode.LLM_UNAVAILABLE, "llm retry broke", 503)
+
+    monkeypatch.setattr(service.llm, "complete_text", _broken_complete)
+    events = _ask(
+        raw_client,
+        {},
+        {"question": "美的海外毛利率和营收情况如何？", "stock_codes": ["000333"]},
+    )
+
+    names = [name for name, _ in events]
+    assert names[0] == "evidence"
+    assert any("已修正" in data["text"] for name, data in events if name == "token")
+    assert names[-1] == "error"
+    assert "done" not in names
+    assert events[-1][1]["error"]["code"] == "LLM_UNAVAILABLE"
+
+
+def test_sse_framing_uses_single_newline_and_blank_line_between_events(
+    raw_client: Any,
+    qa_evidence: list[dict[str, Any]],
+    fake_llm: Any,
+) -> None:
+    fake_llm.text_response = GOOD_ANSWER
+    response = raw_client.post(
+        "/api/v1/qa",
+        json={"question": "美的海外毛利率和营收情况如何？", "stock_codes": ["000333"]},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    raw = response.text
+    assert "\r" not in raw  # EventSourceResponse(..., sep="\n")
+    assert raw.endswith("\n\n")
+    blocks = [block for block in raw.split("\n\n") if block.strip()]
+    assert len(blocks) >= 3
+    for block in blocks:
+        lines = block.split("\n")
+        assert lines[0].startswith("event: ")
+        assert any(line.startswith("data: ") for line in lines)
+    names = [block.split("\n", 1)[0].removeprefix("event: ") for block in blocks]
+    assert names[0] == "evidence"
+    assert names[-1] == "done"
+    assert set(names[1:-1]) == {"token"}
+
+
+# ---------------------------------------------------------------- citation range through HTTP
+def test_out_of_range_citation_through_qa_falls_back(
+    raw_client: Any,
+    qa_evidence: list[dict[str, Any]],
+    fake_llm: Any,
+) -> None:
+    fake_llm.text_response = "海外毛利率为 28.5% [9]。"
+    events = _ask(
+        raw_client,
+        {},
+        {"question": "美的海外毛利率和营收情况如何？", "stock_codes": ["000333"]},
+    )
+
+    assert events[-1][0] == "done"
+    done = events[-1][1]
+    assert done["fallback"] is True
+    assert done["verified"] is False
+    assert any("超出" in issue for issue in done["issues"])

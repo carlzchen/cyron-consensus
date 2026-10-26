@@ -40,6 +40,20 @@ def _milvus_uri() -> Iterator[str]:
 
 
 @pytest.fixture
+def raw_client() -> Iterator[Any]:
+    """TestClient with an overridden auth dependency: no MySQL/Milvus, for pure SSE/HTTP behaviour."""
+    from fastapi.testclient import TestClient
+
+    from consensus.api.app import create_app
+    from consensus.core.auth import CurrentUser, current_user
+
+    app = create_app()
+    app.dependency_overrides[current_user] = lambda: CurrentUser(id=1, username="tester", role="analyst")
+    with TestClient(app) as client:
+        yield client
+
+
+@pytest.fixture
 def seed_chunks(milvus: Any) -> Any:
     """Insert chunk rows into the per-test Milvus collection; dense/sparse come from FakeModelClient."""
     from consensus.core import models, vector
