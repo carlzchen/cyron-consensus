@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from consensus.core.db import upsert_id
+from consensus.core.errors import AppError, ErrorCode
 
 _AUTH_COLUMNS = (
     "id, username, display_name, password_hash, role, is_active, failed_logins, locked_until, created_at"
@@ -107,10 +108,16 @@ def get_watchlist(s: Session, watchlist_id: int) -> dict[str, Any] | None:
     )
 
 
-def lock_team_watchlist(s: Session) -> int | None:
-    """Global mutex for watchlist writes; must be the first statement of the add transaction."""
+def lock_team_watchlist(s: Session) -> int:
+    """Global mutex for watchlist writes; must be the first statement of the add transaction.
+
+    Missing team row means the seed migration did not run; without the lock the 60-stock limit races, so fail
+    loudly instead of silently continuing.
+    """
     row = s.execute(text("SELECT id FROM watchlists WHERE is_team = 1 FOR UPDATE")).scalar_one_or_none()
-    return int(row) if row is not None else None
+    if row is None:
+        raise AppError(ErrorCode.INTERNAL_ERROR, "team watchlist row is missing", 500)
+    return int(row)
 
 
 def get_team_watchlist_id(s: Session) -> int | None:

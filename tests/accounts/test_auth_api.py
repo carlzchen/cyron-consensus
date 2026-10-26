@@ -110,3 +110,51 @@ def test_login_rate_limit_checked_before_credentials(api, make_user):
 
 def test_me_requires_token(api):
     assert api.get(f"{API}/me").status_code == 401
+
+
+def test_password_longer_than_72_bytes_is_422(api, make_user):
+    """bcrypt caps input at 72 bytes; login must reject longer passwords with 422, not 500."""
+    make_user(role="analyst", username="alice", password="a" * 72)
+    too_long = _login(api, "alice", "a" * 73)
+    assert too_long.status_code == 422
+    assert _error(too_long) == "VALIDATION_ERROR"
+
+    assert _login(api, "alice", "a" * 72).status_code == 200
+
+
+def _login_state(user_id: int) -> dict:
+    from sqlalchemy import text
+
+    from consensus.core.db import session_scope
+
+    with session_scope() as s:
+        row = (
+            s.execute(text("SELECT failed_logins, locked_until FROM users WHERE id = :id"), {"id": user_id})
+            .mappings()
+            .one()
+        )
+        return dict(row)
+
+
+def test_disabled_user_wrong_password_increments_counter(api, make_user):
+    """Password verification happens before the is_active check, so wrong passwords keep counting."""
+    user = make_user(role="analyst", username="alice", password="secret-123", is_active=False)
+    for _ in range(3):
+        assert _login(api, "alice", "wrong-password").status_code == 401
+    state = _login_state(user["id"])
+    assert state["failed_logins"] == 3
+    # Correct password on a disabled (but not locked) account is still 403.
+    assert _login(api, "alice", "secret-123").status_code == 403
+
+
+def test_locked_account_wrong_password_does_not_increment(api, make_user):
+    """While locked, the lock check short-circuits before password verification (no counter growth)."""
+    user = make_user(role="analyst", username="alice", password="secret-123")
+    for _ in range(5):
+        assert _login(api, "alice", "wrong-password").status_code == 401
+    assert _login_state(user["id"])["failed_logins"] == 5
+
+    locked = _login(api, "alice", "wrong-password")
+    assert locked.status_code == 423
+    assert _error(locked) == "ACCOUNT_LOCKED"
+    assert _login_state(user["id"])["failed_logins"] == 5

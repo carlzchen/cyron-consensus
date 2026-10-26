@@ -6,9 +6,11 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from sqlalchemy import text
 
 from consensus.accounts import service
 from consensus.core.auth import CurrentUser
+from consensus.core.db import session_scope
 from consensus.core.errors import AppError
 from consensus.core.testing import factories
 from consensus.core.watch import parse_set, team_set
@@ -221,6 +223,29 @@ def test_unknown_watchlist_is_404(api, make_user, auth_headers):
         == 404
     )
     assert api.delete(f"{API}/watchlists/999999/items/000333", headers=headers).status_code == 404
+
+
+def test_missing_team_watchlist_row_fails_loudly(api, make_user, auth_headers):
+    """The add transaction needs the team row as its global mutex; missing seed row must not be silent."""
+    user = make_user(role="pm", username="bob")
+    headers = auth_headers(user)
+    personal = _personal(api, headers)
+    factories.stock("000333", in_csi300=True)
+    try:
+        with session_scope() as s:
+            s.execute(text("DELETE FROM watchlists WHERE is_team = 1"))
+
+        resp = api.post(
+            f"{API}/watchlists/{personal['id']}/items", headers=headers, json={"stock_code": "000333"}
+        )
+        assert resp.status_code == 500
+        assert _error(resp) == "INTERNAL_ERROR"
+    finally:
+        # The shared mysql fixture keeps the seeded team list between tests; restore it.
+        with session_scope() as s:
+            s.execute(
+                text("INSERT IGNORE INTO watchlists (owner_id, is_team, name) VALUES (NULL, 1, '团队关注')")
+            )
 
 
 def test_concurrent_adds_at_the_limit_only_one_succeeds(api, make_user, auth_headers):

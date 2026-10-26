@@ -36,6 +36,8 @@ MY_WATCHLIST_NAME = "我的关注"
 LOGIN_RATE_LIMIT = 20
 LOGIN_RATE_WINDOW_S = 60
 ENQUEUE_PENDING = "consensus.pipeline.enqueue_pending"
+# bcrypt hashes at most 72 bytes; longer input makes bcrypt raise, which must be a 422, not a 500.
+BCRYPT_MAX_PASSWORD_BYTES = 72
 
 
 # ---------------------------------------------------------------- helpers
@@ -47,6 +49,16 @@ def _fake_password_hash() -> str:
 
 def _invalid_credentials() -> AppError:
     return AppError(ErrorCode.INVALID_CREDENTIALS, "invalid username or password", 401)
+
+
+def _validate_password_length(password: str) -> None:
+    if len(password.encode("utf-8")) > BCRYPT_MAX_PASSWORD_BYTES:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            f"password must be at most {BCRYPT_MAX_PASSWORD_BYTES} bytes",
+            422,
+            {"reason": "password_too_long", "max_bytes": BCRYPT_MAX_PASSWORD_BYTES},
+        )
 
 
 def _user_model(row: dict[str, Any]) -> User:
@@ -111,6 +123,7 @@ def login(username: str, password: str, client_ip: str) -> TokenResponse:
     """Order per README 「评审修订」: rate limit -> unknown user -> locked -> password -> disabled -> success."""
     if not ratelimit.hit(f"login:{client_ip}", LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW_S):
         raise AppError(ErrorCode.RATE_LIMITED, "too many login attempts", 429)
+    _validate_password_length(password)
     with session_scope() as s:
         row = repo.find_user_by_username(s, username.lower())
     if row is None:
@@ -160,6 +173,7 @@ def list_users(page: PageParams) -> UserPage:
 
 def create_user(payload: UserCreate) -> User:
     username = payload.username.lower()
+    _validate_password_length(payload.password)
     now = utcnow()
     with session_scope() as s:
         try:
@@ -199,6 +213,7 @@ def update_user(actor: CurrentUser, user_id: int, payload: UserUpdate) -> User:
     if payload.is_active is not None:
         values["is_active"] = int(payload.is_active)
     if payload.password is not None:
+        _validate_password_length(payload.password)
         values["password_hash"] = hash_password(payload.password)
     if payload.unlock:
         values["failed_logins"] = 0

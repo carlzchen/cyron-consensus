@@ -119,6 +119,63 @@ def test_create_user_validation_error(api, make_user, auth_headers):
     assert _error(resp) == "VALIDATION_ERROR"
 
 
+def test_create_user_password_limit_is_72_bytes(api, make_user, auth_headers):
+    """bcrypt accepts at most 72 bytes: 72 is fine (even in UTF-8), 73 is a 422 not a 500."""
+    _, headers = _admin(api, make_user, auth_headers)
+    ok = api.post(
+        f"{API}/users",
+        headers=headers,
+        json={
+            "username": "bytes72",
+            "display_name": "72 bytes",
+            "password": "密" * 24,  # 24 * 3 = 72 bytes
+            "role": "analyst",
+        },
+    )
+    assert ok.status_code == 201
+    assert _login(api, "bytes72", "密" * 24).status_code == 200
+
+    too_long = api.post(
+        f"{API}/users",
+        headers=headers,
+        json={
+            "username": "bytes73",
+            "display_name": "73 bytes",
+            "password": "a" * 73,
+            "role": "analyst",
+        },
+    )
+    assert too_long.status_code == 422
+    assert _error(too_long) == "VALIDATION_ERROR"
+
+    multibyte = api.post(
+        f"{API}/users",
+        headers=headers,
+        json={
+            "username": "bytes75",
+            "display_name": "75 bytes",
+            "password": "密" * 25,  # 75 bytes but only 25 characters
+            "role": "analyst",
+        },
+    )
+    assert multibyte.status_code == 422
+    assert _error(multibyte) == "VALIDATION_ERROR"
+
+
+def test_update_user_password_limit_is_72_bytes(api, make_user, auth_headers):
+    _, headers = _admin(api, make_user, auth_headers)
+    target = make_user(role="analyst", username="alice", password="secret-123")
+    too_long = api.patch(f"{API}/users/{target['id']}", headers=headers, json={"password": "a" * 73})
+    assert too_long.status_code == 422
+    assert _error(too_long) == "VALIDATION_ERROR"
+    # The old password still works.
+    assert _login(api, "alice", "secret-123").status_code == 200
+
+    ok = api.patch(f"{API}/users/{target['id']}", headers=headers, json={"password": "a" * 72})
+    assert ok.status_code == 200
+    assert _login(api, "alice", "a" * 72).status_code == 200
+
+
 def test_update_user_fields(api, make_user, auth_headers):
     _, headers = _admin(api, make_user, auth_headers)
     target = make_user(role="analyst", username="alice", password="secret-123")
