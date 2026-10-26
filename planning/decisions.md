@@ -98,3 +98,14 @@
 - 处理：Mongo、MinIO 也改为共享测试容器（make test-infra），私有回退改为 ping 就绪；测试补 setup()，brief README 写明每个 saver 都要 setup()；
   派发并行降为 --parallel 10 --gate-parallel 2
 - 另：T07 发现执业证书编号是 S + 13 位（契约写成 12 位）→ 新增迁移 0003（0001 已推送，不能改）和 schema 修正
+
+### X16 · 2026-10-26 · 问答流式输出与「先校验再展示」的冲突
+- 问题：/qa 按 spec 流式发 token，但 token 在校验之前已经显示（constitution 8）
+- 方案：A 不流式，校验后一次性返回；B 继续流式，但前端把流式文本标为「草稿·校验中」（灰色），done 到达后用 done.answer 整体替换；fallback 时显示 fallback 文本
+- 决定：B（用户体验 + 规则 8 的实质：未校验内容不作为答案呈现）
+- 重新考虑：用户反馈草稿闪烁干扰阅读时改为 A
+
+### X17 · 2026-10-26 · Neo4j 测试容器也共享
+- 问题：5 个 `pipe fix` 与派发门禁同时运行，约 7 个门禁各起一个 Neo4j（约 1 GB），启动超时 → web 任务门禁失败
+- 决定：Neo4j 共享（make test-infra），`neo4j` fixture 用跨进程文件锁让各 worktree 的 Neo4j 测试轮流执行（它们会清空整个库）；
+  以后 `pipe fix` 串行或最多 2 个并发
