@@ -248,6 +248,24 @@ def test_edge_unverified_prior_mention_does_not_block_new_relation(mysql: str):
     assert relations[0]["facts"]["relation"] == "customer"
 
 
+def test_edge_new_relation_for_watched_company_mentioned_by_another_report(mysql: str):
+    # A watched company can also be the mentioned (linked) side of a non-watched company's report.
+    with time_machine.travel(NOW, tick=False):
+        user_id = _watched_user("300750", "宁德时代")
+        f.stock("000333", name="美的集团")
+        report_id = f.report("000333", report_date=date(2026, 10, 24))
+        f.mention(report_id, "宁德时代", linked_code="300750", relation="supplier", verified=True)
+
+        events = collect_events(user_id, WINDOW_START, WINDOW_END)
+
+    assert len(events) == 1
+    event = events[0]
+    assert event["kind"] == "new_relation"
+    assert event["stock_code"] == "300750"
+    assert event["stock_name"] == "宁德时代"
+    assert event["facts"]["linked_code"] == "000333"
+
+
 def test_ac3_rank_keeps_top_fifteen_stocks_by_total_score():
     events = [_event(f"{i:06d}", "rating_change", i) for i in range(1, 21)]
     ranked = rank_events(events, max_stocks=15)
