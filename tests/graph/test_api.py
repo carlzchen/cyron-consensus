@@ -83,6 +83,7 @@ def headers(make_user: Any, auth_headers: Any) -> dict[str, str]:
 def test_company_subgraph_one_hop(api_client: Any, neo4j: Any, mysql: str, headers: dict[str, str]) -> None:
     factories.stock("000333", "美的集团", in_csi300=True)
     factories.stock("300750", "宁德时代", in_csi300=True)
+    factories.stock("002050", "三花智控", in_csi300=False)
     _companies(
         neo4j,
         {"000333": "美的集团", "300750": "宁德时代", "002050": "三花智控", "600519": "贵州茅台"},
@@ -119,7 +120,8 @@ def test_company_subgraph_one_hop(api_client: Any, neo4j: Any, mysql: str, heade
         "in_csi300": True,
     }
     assert by_id["company:300750"]["in_csi300"] is True
-    assert by_id["company:002050"]["in_csi300"] is None  # graph-only company, no stocks row
+    assert by_id["company:002050"]["in_csi300"] is False  # in stocks, outside CSI 300
+    assert by_id["company:600519"]["in_csi300"] is None  # graph-only company, no stocks row
     assert by_id["theme:ai_compute"] == {
         "id": "theme:ai_compute",
         "label": "Theme",
