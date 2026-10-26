@@ -7,18 +7,12 @@ from typing import Any
 
 import pytest
 from sqlalchemy import text
-from testcontainers.core.config import testcontainers_config
 
 from consensus.core import jobs
 from consensus.core.db import session_scope
 from consensus.core.testing import factories
 from consensus.graph import projection
 from consensus.graph import tasks as graph_tasks
-
-# On a loaded dev machine a Neo4j / MySQL container can take far longer than testcontainers' 120 s default to emit
-# its readiness log. Waiting up to 240 s only changes how long the shared fixtures poll; pytest's 300 s per-test
-# timeout still bounds every test, and assertions are untouched.
-testcontainers_config.max_tries = max(testcontainers_config.max_tries, 240)
 
 pytestmark = pytest.mark.integration
 
@@ -282,14 +276,14 @@ def test_ac4_analyst_keyed_by_em_author_id_across_sac_backfill(mysql: str, neo4j
     # PDF extraction backfills the SAC number later
     with session_scope() as session:
         session.execute(
-            text("UPDATE analysts SET sac_no = 'S123456789012' WHERE id = :id"), {"id": analyst_id}
+            text("UPDATE analysts SET sac_no = 'S1234567890123' WHERE id = :id"), {"id": analyst_id}
         )
 
     assert _project(r2) is True
     analysts = _analyst_nodes(neo4j)
     assert len(analysts) == 1
     assert analysts[0]["em_author_id"] == "11000254035"
-    assert analysts[0]["sac_no"] == "S123456789012"
+    assert analysts[0]["sac_no"] == "S1234567890123"
     assert _count(neo4j, "MATCH (:Analyst)-[:WORKS_AT]->(b:Broker {name: '国信证券'}) RETURN count(*)") == 1
     assert _count(neo4j, "MATCH (:Report)-[:BY]->(:Analyst) RETURN count(*)") == 2
 
