@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import text
@@ -114,6 +115,35 @@ def is_cancelled(job_id: int) -> bool:
         return (
             s.execute(text("SELECT status FROM jobs WHERE id = :id"), {"id": job_id}).scalar() == "cancelled"
         )
+
+
+class JobCancelled(Exception):
+    """Raised by check_cancelled() inside a job body; run_job() turns it into a clean exit."""
+
+
+def check_cancelled(job_id: int | None) -> None:
+    """Call between units of work in long jobs (e.g. per stock)."""
+    if job_id is not None and is_cancelled(job_id):
+        raise JobCancelled(str(job_id))
+
+
+def run_job(job_id: int | None, celery_task_id: str | None, body: Callable[[], dict[str, Any] | None]) -> Any:
+    """Uniform job lifecycle for tasks with a job row: start -> body() -> succeed(result) | fail(error).
+    job_id None (e.g. beat-triggered optional jobs) just runs body(). Cancelled jobs stop quietly; a job that is not
+    queued any more (already taken / cancelled) is not run again."""
+    if job_id is None:
+        return body()
+    if not start(job_id, celery_task_id):
+        return None
+    try:
+        result = body()
+    except JobCancelled:
+        return None
+    except Exception as e:
+        fail(job_id, f"{type(e).__name__}: {e}")
+        raise
+    succeed(job_id, result or {})
+    return result
 
 
 def get(job_id: int) -> dict[str, Any] | None:

@@ -14,3 +14,9 @@
 - points：本报告 verified = 1 的 points（MySQL），embed `text`，写 `core.vector.points_name()`（同样先删后插）。
 ## 任务
 `consensus.index.index_report(report_id)`：报告必须是 extracted（否则直接返回）；完成后 `enqueue("consensus.changes.changes_report", report_id=…)`。
+
+
+## 评审修订（2026-10-26，优先于本文前面的内容）
+- 开始前校验 report_id 格式（`^[A-Z]{2}\d{8,30}$`）再拼进 Milvus 过滤表达式。
+- 成功：`index_status = done`（同时写 updated_at）后投递 changes_report；失败：index_status = failed、stage_attempts + 1，然后 raise。
+- 表格块截断到 3000 字（Milvus text 字段 16384 字节）。

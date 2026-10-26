@@ -9,7 +9,13 @@ Function-scoped isolation:
   redis        -> flushdb before the test
   milvus       -> random collection suffix per test; collections created and dropped afterwards
   neo4j        -> all nodes deleted, constraints ensured
-Always on (autouse): fake_llm, fake_models, fake_queue.
+Always on (autouse): fake_llm, fake_models, fake_queue (fake_queue.run_all() executes recorded tasks for chain
+tests). Seed helpers: consensus.core.testing.factories.
+
+Shared heavy containers (saves Docker memory when several worktrees test at once): if CC_TEST_MYSQL_URL
+(a root URL such as mysql+pymysql://root:pw@127.0.0.1:33306/) is set, each pytest session creates and migrates its
+own database t_<random> on that server; if CC_TEST_MILVUS_URI is set, that Milvus is used (collections are already
+per-test). `make test-infra` starts both. Without the variables, private containers are started as before.
 """
 
 from __future__ import annotations
@@ -26,6 +32,9 @@ os.environ["CC_ENV"] = "test"
 os.environ["CC_LLM_FAKE"] = "true"
 os.environ["CC_MODELS_FAKE"] = "true"
 os.environ.setdefault("CC_JWT_SECRET", "test-secret-test-secret-test-secret-42")
+os.environ["CC_EASTMONEY_MIN_INTERVAL_S"] = "0"
+os.environ["CC_PDF_MIN_INTERVAL_S"] = "0"
+os.environ["CC_RETRY_BASE_S"] = "0"
 
 
 def _refresh() -> None:
@@ -71,6 +80,7 @@ def fake_models() -> Iterator[Any]:
 @dataclass
 class FakeQueue:
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    cursor: int = 0
 
     def __call__(self, name: str, kwargs: dict[str, Any]) -> str:
         self.calls.append((name, kwargs))
@@ -81,6 +91,21 @@ class FakeQueue:
 
     def of(self, name: str) -> list[dict[str, Any]]:
         return [k for n, k in self.calls if n == name]
+
+    def run_all(self, max_steps: int = 500, skip: tuple[str, ...] = ()) -> list[str]:
+        """Execute not-yet-run recorded tasks in FIFO order; tasks they enqueue are appended and run as well.
+        Returns the names executed. Tasks are called synchronously via celery_app.tasks[name].run(**kwargs)."""
+        from consensus.core.celery_app import celery_app
+
+        celery_app.loader.import_default_modules()
+        done: list[str] = []
+        while self.cursor < len(self.calls) and len(done) < max_steps:
+            name, kwargs = self.calls[self.cursor]
+            self.cursor += 1
+            if name not in skip:
+                celery_app.tasks[name].run(**kwargs)
+                done.append(name)
+        return done
 
 
 @pytest.fixture(autouse=True)
@@ -100,6 +125,25 @@ def mysql_url() -> Iterator[str]:
 
     from consensus.core.db.migrate import apply_all
 
+    shared = os.environ.get("CC_TEST_MYSQL_URL")
+    if shared:
+        from sqlalchemy import create_engine, text
+
+        name = f"t_{uuid.uuid4().hex[:12]}"
+        root = create_engine(shared.rstrip("/") + "/", future=True)
+        with root.begin() as c:
+            c.execute(text(f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4"))
+        url = shared.rstrip("/") + f"/{name}"
+        apply_all(url)
+        _set_env(CC_MYSQL_URL=url, CC_MYSQL_OWNER_URL=url)
+        yield url
+        from consensus.core.db import reset_engines
+
+        reset_engines()
+        with root.begin() as c:
+            c.execute(text(f"DROP DATABASE IF EXISTS `{name}`"))
+        root.dispose()
+        return
     with MySqlContainer(
         "mysql:8.4", username="consensus", password="consensus", dbname="consensus", dialect="pymysql"
     ) as c:
@@ -122,11 +166,13 @@ def mysql(mysql_url: str) -> str:
     with get_engine().begin() as c:
         tables = [r[0] for r in c.execute(text("SHOW TABLES"))]
         c.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
-        for t in tables:
-            if t not in _KEEP:
-                c.execute(text(f"TRUNCATE TABLE `{t}`"))
-        c.execute(text("DELETE FROM watchlists WHERE is_team = 0"))
-        c.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+        try:
+            for t in tables:
+                if t not in _KEEP:
+                    c.execute(text(f"DELETE FROM `{t}`"))
+            c.execute(text("DELETE FROM watchlists WHERE is_team = 0"))
+        finally:
+            c.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
     return mysql_url
 
 
@@ -204,6 +250,9 @@ def redis(_redis_url: str) -> Any:
 def _milvus_uri() -> Iterator[str]:
     from testcontainers.milvus import MilvusContainer
 
+    if os.environ.get("CC_TEST_MILVUS_URI"):
+        yield os.environ["CC_TEST_MILVUS_URI"]
+        return
     with MilvusContainer("milvusdb/milvus:v2.5.14") as c:
         yield f"http://{c.get_container_host_ip()}:{c.get_exposed_port(19530)}"
 

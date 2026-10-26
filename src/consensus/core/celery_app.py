@@ -26,6 +26,9 @@ celery_app = Celery(
 )
 celery_app.conf.update(
     task_acks_late=True,
+    # long jobs (backfill, recompute_all, evals) must not be redelivered while still running
+    broker_transport_options={"visibility_timeout": 43200},
+    result_expires=86400,
     worker_prefetch_multiplier=1,
     task_default_queue="default",
     task_routes={"consensus.pipeline.parse_report": {"queue": "parse"}},
@@ -40,7 +43,15 @@ celery_app.conf.update(
             "task": "consensus.brief.generate_all",
             "schedule": crontab(hour=7, minute=45, day_of_week="mon-fri"),
         },
-        "prices-evening": {"task": "consensus.ingest.prices_sync", "schedule": crontab(hour=19, minute=45)},
+        "brief-fallback": {
+            "task": "consensus.brief.generate_all",
+            "schedule": crontab(hour=8, minute=30, day_of_week="mon-fri"),
+        },
+        "analytics-daily": {
+            "task": "consensus.analytics.snapshot_daily",
+            "schedule": crontab(hour=19, minute=40),
+        },
+        "prices-evening": {"task": "consensus.ingest.prices_sync", "schedule": crontab(hour=19, minute=50)},
         "pipeline-sweep": {"task": "consensus.pipeline.sweep", "schedule": crontab(minute="*/10")},
     },
 )

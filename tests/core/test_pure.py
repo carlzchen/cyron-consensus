@@ -13,13 +13,14 @@ def test_fy1(d, fy):
     assert fiscal.fy1(d) == fy
 
 
-def test_fwd_weight_bounds():
+def test_fwd_blend_is_continuous_across_may_first():
+    a, b = Decimal("6.0"), Decimal("6.6")
+    v1 = fiscal.fwd_value(date(2026, 4, 30), a, b)
+    v2 = fiscal.fwd_value(date(2026, 5, 1), a, b)
+    assert abs(v1 - v2) < Decimal("0.01")
+    assert fiscal.fwd_years(date(2026, 4, 30)) == (2026, 2027)
     assert fiscal.fwd_weight(date(2026, 12, 31)) == 0
-    assert fiscal.fwd_weight(date(2026, 4, 30)) == 0  # FY1 = 2025, already past year end
-    assert Decimal("0.6") < fiscal.fwd_weight(date(2026, 5, 1)) < Decimal("0.7")
-    assert fiscal.fwd_value(date(2026, 7, 2), Decimal(1), Decimal(2)) == Decimal(1) * fiscal.fwd_weight(
-        date(2026, 7, 2)
-    ) + Decimal(2) * (1 - fiscal.fwd_weight(date(2026, 7, 2)))
+    assert fiscal.fwd_weight(date(2026, 1, 1)) > Decimal("0.99")
 
 
 @pytest.mark.parametrize(
@@ -59,10 +60,20 @@ def test_numbers_and_units():
     assert not verify.number_in_text(Decimal("7"), "EPS 6.18")
 
 
-def test_unverified_numbers():
-    allowed = {Decimal("6.183"), Decimal("0.052")}
-    assert verify.unverified_numbers("一致预期 EPS 6.18 元，上调 0.05，2026 年", allowed) == []
+def test_unverified_numbers_signed_and_percent():
+    allowed = {Decimal("6.183"), Decimal("-0.03"), Decimal("0.052"), Decimal("85")}
+    assert verify.unverified_numbers("一致预期 EPS 6.18 元，2026 年；上调 +5.2%，目标价 85", allowed) == []
+    assert verify.unverified_numbers("下调 -3.0%", allowed) == []
+    assert verify.unverified_numbers("下调 3.0%", allowed) == ["3.0%"]  # sign must match
     assert verify.unverified_numbers("目标价 99.9 元", allowed) == ["99.9"]
+    assert verify.unverified_numbers("上调 15%", allowed) == ["15%"]  # small integers are checked too
+
+
+def test_strip_refs_ignores_identifiers():
+    allowed = {Decimal("6.18")}
+    text = """# 晨报 2026-10-26
+1. 美的集团（000333）EPS 6.18 [e3]，沪深300 成分；2026E、26E、2026Q3、H1、2026年10月26日 [12]"""
+    assert verify.unverified_numbers(text, allowed) == []
 
 
 def test_serialize():

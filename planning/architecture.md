@@ -78,37 +78,47 @@ beat 19:45 ─► consensus.ingest.prices_sync()
 beat */10min ─► consensus.pipeline.sweep()
 ```
 
-- 投递一律用 `core.tasks.enqueue(task_name, **kwargs)`（任务名字符串，见 `contracts/tasks.yaml`），**不要 import 别的模块的任务函数**。测试里 `enqueue` 被 `fake_queue` fixture 记录，不真正执行。
+- 投递一律用 `core.tasks.enqueue(task_name, **kwargs)`（任务名字符串，见 `contracts/tasks.yaml`），**不要 import 别的模块的任务函数**。测试里 `enqueue` 被 `fake_queue` fixture 记录，不真正执行（`fake_queue.run_all()` 可以同步跑完整条链）。
+- 下游阶段 index → changes → graph 的进度记在 `reports.index_status / changes_status / graph_status`（pending / done / failed），每个任务开始时检查前置条件、结束时写自己的状态；`pipeline.sweep` 重投 pending / failed（stage_attempts < 3）。投递时写 `reports.queued_at`，sweep 只重投 queued_at 早于 24 小时的，避免积压时重复投递把 Redis 撑满。
+- 处理顺序：同一股票按 report_date **升序**（老报告先抽取、先索引，新报告做观点比较时上一篇已就绪）。
+- Celery broker 用 Redis 的 1 号库（缓存、进度、LangGraph 检查点用 0 号库），`visibility_timeout` 12 小时；解析单独一个 worker（`-Q parse -c 1`），其余任务一个 worker（`-Q default -c 2`）。
+- **唯一允许的跨模块 import**：`evals` 可以 import `consensus.search.service.search` 和 `consensus.extract.tables.parse_forecast_tables`（评测是测试工具，wave 2 在两者合并之后开发）。其他任何模块之间都不 import。
 - 每个任务幂等；失败时按 data-model 的状态机写失败状态并 `raise`（Celery 不自动重试，重试由 admin 或 sweep 触发）。
 - 长任务（回填、重建、评测、信号）先在 `jobs` 表建记录（`core.jobs.create`），任务里 `core.jobs.start / progress / succeed / fail`；进度同时经 `core.progress.report` 推到 Redis 频道 `progress:{job_id}`，ops 的 SSE 接口转发给前端。
 
-## 4. `consensus.core` 接口（worker 只能用这些，不要自己建连接）
+## 4. `consensus.core` 接口（worker 只能用这些，不要自己建连接；`tests/core/test_contracts.py` 检查这张表里的名字都存在）
 
 | 模块 | 接口 | 说明 |
 |---|---|---|
-| `core.config` | `get_settings() -> Settings`（`lru_cache`；测试里 `get_settings.cache_clear()`） | 所有配置来自环境变量 `CC_*`，见 `.env.example` |
-| `core.db` | `session_scope() -> ContextManager[Session]`（提交 / 回滚）；`get_engine()`；FastAPI 依赖 `db_session` | SQLAlchemy 2，**用 `text()` 写 SQL**（不用 ORM 模型），会话时区 UTC |
+| `core.config` | `get_settings() -> Settings`（`lru_cache`；测试里 `get_settings.cache_clear()`）；`Settings.broker_url()` | 所有配置来自环境变量 `CC_*`，见 `.env.example` |
+| `core.db` | `session_scope()`（提交 / 回滚）、`get_engine()`、`db_session`（FastAPI 依赖）、`upsert_id(session, sql, params) -> int`、`reset_engines()` | SQLAlchemy Core + `text()`，会话时区 UTC。get-or-create 用 `INSERT ... ON DUPLICATE KEY UPDATE ..., id = LAST_INSERT_ID(id)` + `upsert_id` |
 | `core.db.migrate` | `apply_all(url)`、`rollback_all(url)` | 迁移 runner |
-| `core.mongo` | `get_db() -> pymongo.database.Database` | 集合名用 `core.mongo.PARSED_DOCS` / `EXTRACTION_RAW` 常量 |
-| `core.storage` | `put_pdf(key, data) -> sha256`、`get_object(key) -> bytes`、`presigned_url(key, minutes=15)`、`ensure_buckets()`、`REPORTS_BUCKET` | MinIO |
-| `core.vector` | `get_client() -> MilvusClient`、`ensure_collections()`、常量 `CHUNKS`、`POINTS`、`DENSE_DIM = 1024` | 集合 schema 由 core 建，worker 只读写 |
-| `core.graphdb` | `get_driver() -> neo4j.Driver`、`ensure_constraints()` | |
-| `core.cache` | `get_redis() -> redis.Redis`、`cached(key, ttl, fn)`、`lock(name, ttl) -> ContextManager[bool]` | |
-| `core.progress` | `report(job_id, pct, message)`、`subscribe(job_id) -> Iterator[dict]` | Redis pub/sub |
-| `core.jobs` | `create(kind, params, created_by=None, idempotency_key=None) -> int`、`start(id, celery_task_id)`、`progress(id, pct, msg)`、`succeed(id, result)`、`fail(id, error)`、`get(id)` | `jobs` 表 |
-| `core.tasks` | `enqueue(name, **kwargs) -> str`、`celery_app` | |
-| `core.errors` | `AppError(code: ErrorCode, message: str, status: int, details: dict \| None = None)`、`ErrorCode` | 枚举值 = `contracts/openapi.yaml#/components/schemas/ErrorCode` |
-| `core.auth` | `hash_password`、`verify_password`、`create_token(user_id, role)`、`current_user`（依赖，返回 `CurrentUser(id, username, role)`）、`require_role(*roles)`（依赖工厂） | JWT HS256 |
-| `core.llm` | `complete_json(schema_name, system, user, *, temperature=0) -> dict`、`complete_text(system, user, *, stream=False)`、`FakeLLM`、`set_llm(fake)` | schema 文件在 `contracts/types/llm/{schema_name}.schema.json`，输出经 jsonschema 校验；不合法重试 1 次后抛 `AppError(LLM_SCHEMA_INVALID)` |
-| `core.models` | `ModelClient` Protocol：`embed(texts) -> list[Embedding]`、`rerank(query, docs) -> list[float]`、`parse(pdf: bytes, prefer="mineru") -> ParsedDocument`；`get_model_client()`；`FakeModelClient` | 类型在 `core.types` |
-| `core.types` | `Embedding(dense: list[float], sparse: dict[int, float])`、`Block`、`Page`、`ParsedDocument`、`ReportExtraction` 等 pydantic 模型 | 与 `contracts/internal.yaml` 一致 |
-| `core.verify` | `normalize(text) -> str`、`quote_in_page(quote, page_text) -> bool`、`numbers_in(text) -> list[Decimal]`、`number_in_text(value, text, units=…) -> bool`、`unverified_numbers(draft, allowed: set[Decimal]) -> list[str]` | spec §4.9 |
+| `core.mongo` | `get_db()`；常量 `PARSED_DOCS`、`EXTRACTION_RAW` | |
+| `core.storage` | `put_pdf(key, data) -> sha256`、`get_object(key)`、`exists(key)`、`presigned_url(key, minutes=15)`、`report_key(stock_code, report_id)`、`reports_bucket()`、`ensure_buckets()` | MinIO；预签名用 `CC_MINIO_PUBLIC_ENDPOINT`（浏览器能访问的地址） |
+| `core.vector` | `get_client() -> MilvusClient`、`chunks_name()`、`points_name()`、`ensure_collections()`、`drop_collections()`、`DENSE_DIM = 1024` | 集合 schema 由 core 建（强一致），worker 只读写 |
+| `core.graphdb` | `get_driver()`、`ensure_constraints()` | |
+| `core.cache` | `get_redis()`、`cached(key, ttl, fn)`、`invalidate(prefix)`、`lock(name, ttl) -> ContextManager[bool]` | Redis 键自动加前缀 `cache:` / `lock:` |
+| `core.ratelimit` | `hit(key, limit, window_s) -> bool` | 固定窗口 |
+| `core.progress` | `report(job_id, pct, message, status="running")`、`subscribe(job_id, timeout_s=1.0)`（空闲时 yield None） | Redis pub/sub `progress:{job_id}` |
+| `core.jobs` | `create(kind, params, created_by=None, idempotency_key=None) -> int`、`start(id, celery_task_id) -> bool`、`set_progress(id, pct, msg)`、`succeed(id, result)`、`fail(id, error)`、`is_cancelled(id)`、`check_cancelled(id)`、`run_job(job_id, celery_task_id, body)`、`get(id)`、`JOB_KINDS` | 有 job 的任务一律用 `run_job` 包住主体 |
+| `core.tasks` | `enqueue(name, **kwargs) -> str` | 按名字投递（parse_report 自动进 `parse` 队列） |
+| `core.celery_app` | `celery_app`（任务装饰器 `@celery_app.task(name="consensus.x.y")`） | |
+| `core.errors` | `AppError(code, message, status, details=None)`、`ErrorCode` | 枚举 = 契约 |
+| `core.auth` | `hash_password`、`verify_password`、`create_token(user_id, role) -> (token, expires_in)`、`current_user`（只认 Bearer 头）、`current_user_sse`（**只用于 GET SSE 接口**，另外认 `?access_token=`）、`require_role(*roles)`、`CurrentUser(id, username, role)`、`ROLES` | JWT HS256 |
+| `core.llm` | `complete_json(schema_name, system, user, *, temperature=0) -> dict`、`complete_text(system, user, *, temperature=0.2) -> str`、`stream_text(system, user, ...) -> Iterator[str]`、`FakeLLM`、`set_llm(fake)`、`load_schema(name)` | schema 在 `contracts/types/llm/`；不合法重试 1 次后 `AppError(LLM_SCHEMA_INVALID)`；调用失败 `AppError(LLM_UNAVAILABLE)` |
+| `core.models` | `ModelClient` Protocol：`embed(texts)`、`rerank(query, docs)`、`parse(pdf, prefer="mineru")`、`health()`；`get_model_client()`、`FakeModelClient`（`parsed`、`parse_error`、`parse_by_prefer`、`rerank_fn`）、`set_model_client` | 模型服务不可达 / 401 / 5xx（除 502）→ `MODEL_SERVER_UNAVAILABLE`（稍后再试，不计失败）；413 / 422 / 502 → `UPSTREAM_ERROR`（这份输入本身有问题，计失败） |
+| `core.types` | `Embedding`、`Block`、`Page`、`ParsedDocument`、`Analyst`、`Point`、`Mention`、`ReportExtraction` | 与 `contracts/internal.yaml` 一致 |
+| `core.api_models` | 由 openapi 生成的 pydantic 模型（`make contracts`） | 路由 `response_model=` |
+| `core.verify` | `normalize`、`quote_in_page(quote, page_text)`、`strip_refs(text)`、`numbers_in(text)`、`number_in_text(value, text, factors)`、`unverified_numbers(draft, allowed)`、`allowed_from(*texts)` | 规则见文件头：去掉标识符后**带符号**比较、百分数自动乘 100 |
 | `core.ratings` | `normalize_rating(raw) -> int \| None`、`RATING_CODES` | 读 `contracts/rulesets/rating_map.yaml` |
-| `core.fiscal` | `fy1(d: date) -> int`、`fwd_weight(d) -> Decimal` | spec §4.4 |
-| `core.timeutil` | `utcnow()`、`today_cn()`、`to_cn(dt)` | |
-| `core.log` | `logger` | loguru，JSON 格式（生产）/ 彩色（开发） |
-| `core.pagination` | `Page[T]`、`page_params`（依赖：`page ≥ 1`、`size 1–100`，默认 20） | 列表接口统一 |
-| `core.testing` | pytest fixture，见 §8 | |
+| `core.fiscal` | `fy1(d)`、`fwd_years(d)`、`fwd_weight(d)`、`fwd_value(d, this_year_value, next_year_value)` | spec §4.4（日历年混合） |
+| `core.tradedays` | `trading_days(start, end) -> list[date]`、`next_trading_day(d, days)` | 交易日历（prices 为空时用工作日） |
+| `core.watch` | `parse_set()`、`team_set()`、`user_set(user_id)` | 关注集合 |
+| `core.timeutil` | `utcnow()`、`today_cn()`、`to_cn(dt)`、`as_utc(dt)`、`CN` | |
+| `core.serialize` | `dec(v, places=None)`、`iso(dt)`、`jsonable(v)` | Decimal → 字符串、时间 → ISO Z |
+| `core.log` | `logger`、`configure()` | loguru |
+| `core.pagination` | `Page[T]`、`PageParams`、`page_params` | |
+| `core.testing.fixtures` / `core.testing.factories` | 见 §8 | |
 
 ## 5. HTTP 约定
 
@@ -137,12 +147,16 @@ beat */10min ─► consensus.pipeline.sweep()
   - `mysql_url`（MySQL 8.4，已跑全部迁移）+ 每个测试前 `clean_mysql`（清空除 `themes`、团队关注列表、`schema_migrations` 外的所有表）
   - `mongo_db`（每个测试一个随机库名）、`minio_conf`（随机桶前缀）、`redis_url`（每个测试 `flushdb`）、`milvus_conf`（每个测试随机集合后缀，`core.vector` 读 `CC_MILVUS_COLLECTION_SUFFIX`）、`neo4j_conf`（每个测试前清空）
   - `fake_llm`、`fake_models`、`fake_queue`（自动生效，记录 `enqueue` 调用）、`api_client`（FastAPI TestClient）、`make_user(role)`、`auth_headers(user)`
-- 外部 HTTP（akshare 内部的东财请求、PDF 下载、DeepSeek）一律用 respx 或替换适配器函数；录制样本放 `tests/fixtures/`（规划者提交了东财列表接口和两份脱敏研报解析结果样本）。
-- 测试不依赖当前日期：用 `time-machine` 固定时间。
+- 外部 HTTP（东财接口、akshare、PDF 下载、DeepSeek）一律用 respx 或替换适配器函数；录制样本放 `tests/fixtures/`（东财列表接口与 akshare 样本、两份真实研报的 MinerU 输出与规范化结果）。
+- 测试不依赖当前日期：用 `time-machine` 固定时间。**凡是业务逻辑会读的时间列（created_at、updated_at、queued_at），应用代码写入时显式传 `utcnow()`**，不要依赖数据库 DEFAULT（time-machine 管不到数据库时钟）。
+- 造数据用 `consensus.core.testing.factories`（stock、alias、broker、analyst、report、forecast、point、mention、snapshot、price、user、watch、revision），不要手写 INSERT。
+- 测试环境里限速间隔和退避基数都是 0（`CC_*_MIN_INTERVAL_S=0`、`CC_RETRY_BASE_S=0`），代码里的等待一律用这些设置，不要写死 `time.sleep(2)`。
+- 共享重型容器：设置 `CC_TEST_MYSQL_URL` / `CC_TEST_MILVUS_URI` 时（调度器派发时会设置），MySQL 每个 pytest 会话建自己的库、Milvus 每个测试用自己的集合后缀；没设置就各自起容器。
+- Celery 任务的测试直接调用 `task.run(**kwargs)`；链路测试用 `fake_queue.run_all()`。
 
 ## 9. 部署
 
-- `deploy/compose/docker-compose.yml`：服务和内存上限（合计 ≈ 6.3 GB）：nginx 64M、api 768M、worker 1G、beat 128M、mysql 768M、mongo 512M、redis 256M、minio 256M、etcd 256M、milvus 1.5G、neo4j 1G（heap 512M + pagecache 256M）。
+- `deploy/compose/docker-compose.yml`：服务和内存上限（合计约 6.3 GB）：nginx 64M、api 640M、worker 768M、worker-parse 384M、beat 128M、mysql 768M、mongo 512M、redis 384M、minio 256M、etcd 256M、milvus 1.5G、neo4j 1G（heap 512M + pagecache 256M）。Redis 和 MongoDB 开启密码；日志 json-file 轮转（10 MB × 3）。
 - `make up` 起全部；`make bootstrap` 跑迁移、建 MinIO 桶、Milvus 集合、Neo4j 约束、创建首个 admin（密码由用户在终端输入）；`make model-server` 在宿主机起模型服务。
 - Nginx：`/api/` 反代到 api（SSE 关闭缓冲 `proxy_buffering off`），其余走静态文件，`try_files` 回退到 `index.html`。
 

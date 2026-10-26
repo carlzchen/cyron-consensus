@@ -43,3 +43,32 @@ def test_seed_themes_match_ruleset():
     assert len(themes) == 40
     for t in themes:
         assert f"('{t['code']}', '{t['name']}')" in sql
+
+
+def test_architecture_core_table_names_exist():
+    """Every `name(` / CONSTANT / Class listed in architecture.md §4 exists in the named core module."""
+    import importlib
+    import re
+
+    text = (ROOT / "planning/architecture.md").read_text(encoding="utf-8")
+    section = text.split("## 4. `consensus.core` 接口", 1)[1].split("## 5.", 1)[0]
+    checked = 0
+    for line in section.splitlines():
+        m = re.match(r"\| `(core\.[a-z_.]+)`(?: / `core\.[a-z_.]+`)? \| (.*?) \|", line)
+        if not m or m.group(1).startswith("core.testing"):
+            continue
+        mod = importlib.import_module("consensus." + m.group(1))
+        for tok in re.findall(r"`([^`]+)`", m.group(2)):
+            name = re.match(r"([A-Za-z_][A-Za-z0-9_]*)", tok.replace("Settings.", ""))
+            if not name or tok.startswith(("INSERT", "@", "-", "make ")) or "=" in tok.split("(")[0]:
+                continue
+            n = name.group(1)
+            if n in {"ContextManager", "Iterator", "MilvusClient", "dict", "list", "str", "int", "bool"}:
+                continue
+            classes = [v for v in vars(mod).values() if isinstance(v, type) and v.__module__ == mod.__name__]
+            fields = {f for c in classes for f in getattr(c, "__dataclass_fields__", {})}
+            fields |= {f for c in classes for f in getattr(c, "model_fields", {})}
+            ok = hasattr(mod, n) or any(hasattr(c, n) for c in classes) or n in fields
+            assert ok, f"{m.group(1)} has no {n} (architecture.md §4)"
+            checked += 1
+    assert checked > 60

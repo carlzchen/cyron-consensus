@@ -1,7 +1,7 @@
 # Planner-owned. Worker gate = `make ci` (pipeline/pipe.py). Integration tests need Docker (testcontainers).
-.PHONY: test lint ci ci-unit test-py test-web lint-py lint-web web-deps contracts env bootstrap up down logs model-server create-admin
+.PHONY: test lint ci ci-unit test-py test-web lint-py lint-web web-deps contracts env bootstrap migrate up down logs model-server create-admin backup test-infra test-infra-down
 
-UV := uv run --frozen
+UV := uv run --frozen --all-packages
 PY_DIRS := src tests native conftest.py
 
 web/node_modules/.package-lock.json: web/package-lock.json
@@ -60,10 +60,33 @@ logs:
 bootstrap:
 	$(COMPOSE) run --rm api consensus bootstrap
 
+migrate:
+	$(COMPOSE) run --rm api consensus migrate
+
+# Dumps MySQL and MongoDB into backups/<timestamp>/ (PDFs can be re-downloaded). Run before any `down -v`.
+backup:
+	@mkdir -p backups/$$(date +%Y%m%d-%H%M%S) && d=backups/$$(ls -t backups | head -1) && \
+	set -a && . ./.env && set +a && \
+	$(COMPOSE) exec -T mysql sh -c 'exec mysqldump -uroot -p"$$MYSQL_ROOT_PASSWORD" --single-transaction consensus' > $$d/mysql.sql && \
+	$(COMPOSE) exec -T mongo sh -c 'exec mongodump -u consensus -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --db consensus --archive' > $$d/mongo.archive && \
+	echo "backup written to $$d"
+
+# Shared heavy test containers for parallel worktrees (the dispatcher exports CC_TEST_MYSQL_URL / CC_TEST_MILVUS_URI).
+test-infra:
+	docker run -d --name cc-test-mysql -e MYSQL_ROOT_PASSWORD=test -p 127.0.0.1:33306:3306 mysql:8.4 \
+	  --innodb-buffer-pool-size=256M --max-connections=300 >/dev/null || docker start cc-test-mysql >/dev/null
+	docker run -d --name cc-test-milvus -p 127.0.0.1:39530:19530 -e ETCD_USE_EMBED=true -e COMMON_STORAGETYPE=local \
+	  milvusdb/milvus:v2.5.14 milvus run standalone >/dev/null || docker start cc-test-milvus >/dev/null
+	@echo "export CC_TEST_MYSQL_URL=mysql+pymysql://root:test@127.0.0.1:33306/ CC_TEST_MILVUS_URI=http://127.0.0.1:39530"
+
+test-infra-down:
+	-docker rm -f cc-test-mysql cc-test-milvus
+
 # Prompts for the password in your terminal.
 create-admin:
 	$(COMPOSE) run --rm api consensus create-user $(or $(USER_NAME),admin) --role admin
 
 model-server:
-	set -a; . ./.env; set +a; uv run --frozen --all-packages --extra models uvicorn consensus_model_server.app:app \
+	set -a; . ./.env; set +a; PYTORCH_ENABLE_MPS_FALLBACK=1 uv run --frozen --all-packages --extra models \
+	  uvicorn consensus_model_server.app:app \
 	  --host $${CC_MODEL_SERVER_BIND:-127.0.0.1} --port 8101

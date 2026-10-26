@@ -18,3 +18,10 @@ CitationLink、format.ts）。**页面任务只改自己的 `src/views/<page>/`*
 | admin | /admin | 用户（listUsers / createUser / updateUser，含解锁）、任务（listJobs、createJob（只列 admin_startable 的 kind）、retryJob、cancelJob、openEventSource(`/jobs/{id}/events`) 进度条）、getPipelineStatus、getStorageUsage、listUnmappedRatings、/healthz |
 
 每页至少：一个 vitest 渲染测试（mock `@/api/client`），覆盖加载态、空态、一个错误码分支。
+
+
+## 评审修订（2026-10-26，优先于本文前面的内容）
+- 错误提示统一用 `components/shared/format.ts` 的 `errorMessage(e)`（模型服务 / 大模型不可用有明确提示）。
+- dashboard：`GET /pipeline/status` 所有计数为 0 时顶部显示「数据尚未就绪：管理员需先在管理页运行 股票池同步 → 研报回填 → 行情同步」。
+- qa：增加券商过滤；答案用 marked + DOMPurify。briefs：pm 看到「待我复核」页签（scope=review）；状态 expired 显示为「已过期」。
+- admin：流水线面板每 10 秒轮询 /pipeline/status（含 stages）；任务进度 EventSource。

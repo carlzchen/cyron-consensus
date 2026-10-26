@@ -54,10 +54,7 @@ def _unauthorized(msg: str = "authentication required") -> AppError:
     return AppError(ErrorCode.UNAUTHORIZED, msg, 401)
 
 
-def current_user(request: Request) -> CurrentUser:
-    """Bearer header, or ?access_token= for SSE endpoints. Re-reads the user so deactivation takes effect."""
-    header = request.headers.get("authorization", "")
-    token = header[7:] if header.lower().startswith("bearer ") else request.query_params.get("access_token")
+def _user_from_token(token: str | None) -> CurrentUser:
     if not token:
         raise _unauthorized()
     try:
@@ -74,6 +71,20 @@ def current_user(request: Request) -> CurrentUser:
     if row is None or not row["is_active"]:
         raise _unauthorized("user not found or disabled")
     return CurrentUser(id=int(row["id"]), username=str(row["username"]), role=str(row["role"]))
+
+
+def current_user(request: Request) -> CurrentUser:
+    """Authorization: Bearer <jwt> only. Re-reads the user so deactivation takes effect immediately."""
+    header = request.headers.get("authorization", "")
+    return _user_from_token(header[7:] if header.lower().startswith("bearer ") else None)
+
+
+def current_user_sse(request: Request) -> CurrentUser:
+    """GET SSE endpoints only (EventSource cannot send headers): Bearer header or ?access_token=.
+    nginx's log format drops query strings, so the token is not written to access logs."""
+    header = request.headers.get("authorization", "")
+    token = header[7:] if header.lower().startswith("bearer ") else request.query_params.get("access_token")
+    return _user_from_token(token)
 
 
 def require_role(*roles: str) -> Callable[..., CurrentUser]:

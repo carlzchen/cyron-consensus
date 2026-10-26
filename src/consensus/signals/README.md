@@ -12,3 +12,9 @@ spec §4.7（含目标财年规则）。只做统计检验。数据：consensus_
 - 写 signal_runs，job 成功结果 = `{"signal_run_id": id}`。
 ## HTTP
 契约 `/signals/runs*`。POST 建 job（kind=signal_run）→ `enqueue("consensus.signals.run", job_id=…, kind=…, …)` → 202 返回 Job。
+
+
+## 评审修订（2026-10-26，优先于本文前面的内容）
+以 spec §4.7 新版为准：rev_mom = fwd(t)/fwd(t−63) − 1（同一对日历年）、不除以价格；breadth 财年 = t.year、修正 < 3 条无信号；截面 = **当前**
+in_csi300 股票（不存历史成分，caveats 写明）；停牌日（无价格）超额收益记 0；CAR 的 t = 均值 / (标准差 / √n)；months[] 每项增加 `fy`
+（该月实际使用的财年）。任务用 core.jobs.run_job。

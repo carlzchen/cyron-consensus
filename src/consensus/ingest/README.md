@@ -32,3 +32,14 @@
 ## 测试要点
 用录制样本：空串预测跳过；`indvAimPriceT` 空 / "0" → 无目标价；`author` 解析；同一报告二次入库不重复；分页（TotalPage=2）；
 接口 500 → 退避后记失败；评级映射表没有的写法 → em_rating_norm NULL。
+
+
+## 评审修订（2026-10-26，优先于本文前面的内容）
+- infoCode 必须匹配 `^[A-Z]{2}\d{8,30}$`，否则跳过并记日志；PDF 链接只拼 `https://pdf.dfcfw.com/pdf/H3_{infoCode}_1.pdf`。
+- 限速：上次请求时间存 Redis `ingest:last_em`（多个 worker 进程共用），间隔 `settings.eastmoney_min_interval_s`；退避基数
+  `settings.retry_base_s`（测试里是 0）。
+- prices_sync **每次都对全区间重新拉取并覆盖**（前复权历史会整体变化，不能只追加）。
+- backfill / incremental 的 result：`{"stocks": n, "reports": n, "forecasts": n, "per_stock": [{"code", "reports", "error"}], "failed": [...]}`。
+- backfill 用 `core.jobs.run_job`，每只股票之间 `core.jobs.check_cancelled(job_id)`。
+- incremental 在北京时间 12 点前运行（早上那次）时，结束后 `enqueue("consensus.brief.generate_all")`。
+- recompute_stock 的 start = 本次新入库 / 变化报告里最早的 report_date。

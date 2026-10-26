@@ -14,3 +14,10 @@
 4. 证据为空 → 直接 done fallback（不调用 LLM）。
 ## 测试
 FakeLLM + FakeModelClient + Milvus 容器；SSE 用 TestClient 读取流并解析事件；引用越界、数字不在证据中、无证据三种分支。
+
+
+## 评审修订（2026-10-26，优先于本文前面的内容）
+- SSE 一律 `EventSourceResponse(gen(), sep="\n")`。
+- 校验逐句：按 。！？；和换行切句；含数字的句子必须带 [n]，且（`core.verify.strip_refs` 之后的）数字必须出现在该句引用的证据文本里
+  （`unverified_numbers(sentence, allowed_from(*cited_texts))`）；prompt 要求变化幅度带符号。
+- 过滤参数（stock_codes、broker_ids、日期）先校验格式再拼表达式。

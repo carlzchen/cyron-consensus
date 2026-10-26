@@ -45,6 +45,7 @@ class ErrorCode(
             "DEPENDENCY_UNAVAILABLE",
             "UPSTREAM_ERROR",
             "CONFLICT",
+            "RATE_LIMITED",
             "INTERNAL_ERROR",
         ]
     ]
@@ -83,6 +84,7 @@ class ErrorCode(
         "DEPENDENCY_UNAVAILABLE",
         "UPSTREAM_ERROR",
         "CONFLICT",
+        "RATE_LIMITED",
         "INTERNAL_ERROR",
     ]
 
@@ -164,9 +166,18 @@ class RatingLevel(RootModel[int]):
 
 
 class BriefStatus(
-    RootModel[Literal["drafting", "pending_review", "published", "rejected", "failed"]]
+    RootModel[
+        Literal[
+            "drafting", "pending_review", "published", "rejected", "failed", "expired"
+        ]
+    ]
 ):
-    root: Literal["drafting", "pending_review", "published", "rejected", "failed"]
+    root: Literal[
+        "drafting", "pending_review", "published", "rejected", "failed", "expired"
+    ] = Field(
+        ...,
+        description="pending_review older than 20 h -> expired (frees the slot for the next brief)",
+    )
 
 
 class JobStatus(
@@ -558,6 +569,9 @@ class ReportDetail(BaseModel):
     pdf_rating_raw: str | None
     parser: str | None = Field(..., description="mineru | docling | null")
     page_count: int | None = Field(..., description="parsed page count if parsed")
+    index_status: Literal["pending", "done", "failed"]
+    changes_status: Literal["pending", "done", "failed"]
+    graph_status: Literal["pending", "done", "failed"]
     analysts: list[AnalystView]
     forecasts: list[Forecast]
     em_mismatches: list[EpsMismatch] = Field(
@@ -585,6 +599,10 @@ class PdfUrl(BaseModel):
 class PipelineStatus(BaseModel):
     counts: dict[str, int] = Field(
         ..., description="status -> report count (all statuses present"
+    )
+    stages: dict[str, int] = Field(
+        ...,
+        description="for extracted reports, '<stage>_<state>' -> count, e.g. index_pending, changes_failed, graph_done (all 9 keys present)",
     )
     parse_set: list[StockCode]
     parse_set_size: int
@@ -894,6 +912,13 @@ class EvalRunPage(BaseModel):
 
 
 class JobCreate(BaseModel):
+    """
+    params allowed per kind (contracts/tasks.yaml job_kinds.*.params); unknown keys, a job_id key or wrong types
+    -> 422 VALIDATION_ERROR. ingest_backfill {start?: date, stock_codes?: [StockCode]}; ingest_incremental {days?: 1..60};
+    prices_sync {start?: date}; analytics_recompute {start?: date}; ingest_universe / pipeline_sweep / graph_rebuild {}.
+
+    """
+
     kind: JobKind
     params: dict[str, Any] | None = {}
 

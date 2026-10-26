@@ -12,3 +12,10 @@
 - `/admin/unmapped-ratings`：em_rating_raw 非空且 em_rating_norm 为空（source=eastmoney）∪ pdf 同理，按 raw 分组计数降序。
 ## 任务
 `ops/tasks.py` 不定义任务（保持空）。
+
+
+## 评审修订（2026-10-26，优先于本文前面的内容）
+- getJob / jobEvents：admin 看全部；其他用户只能看自己 created_by 的 job，否则 404 JOB_NOT_FOUND。jobEvents 用 `core.auth.current_user_sse`。
+- createJob：按 contracts/tasks.yaml job_kinds.<kind>.params 校验 params（未知键、job_id 键、类型不对 → 422 VALIDATION_ERROR）。
+- cancel：置 cancelled 并 revoke；长任务在每个单元之间调用 core.jobs.check_cancelled 自己停下。
+- /admin/storage 的 disk_free_bytes 是容器所在磁盘（Docker VM），字段说明里注明。

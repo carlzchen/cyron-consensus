@@ -59,6 +59,17 @@ def session_scope() -> Iterator[Session]:
         session.close()
 
 
+def upsert_id(session: Session, sql: str, params: dict[str, Any]) -> int:
+    """Run an `INSERT ... ON DUPLICATE KEY UPDATE ..., id = LAST_INSERT_ID(id)` statement and return the row id for
+    both the insert and the duplicate case. The SQL must end its UPDATE list with `id = LAST_INSERT_ID(id)`."""
+    from sqlalchemy import text
+
+    if "LAST_INSERT_ID(id)" not in sql:
+        raise ValueError("upsert_id SQL must contain 'id = LAST_INSERT_ID(id)' in the UPDATE list")
+    session.execute(text(sql), params)
+    return int(session.execute(text("SELECT LAST_INSERT_ID()")).scalar_one())
+
+
 def db_session() -> Iterator[Session]:
     """FastAPI dependency."""
     with session_scope() as s:

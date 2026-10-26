@@ -21,12 +21,17 @@ paths:
       operationId: login
       x-module: accounts
       security: []
+      description: |
+        Order: per-client-IP rate limit (20 attempts / 60 s, core.ratelimit) -> 429 RATE_LIMITED; unknown user -> 401;
+        locked (locked_until > now) -> 423; wrong password -> 401 (counts toward the 5-failure lock); correct password
+        but is_active = 0 -> 403 ACCOUNT_DISABLED; else 200.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/LoginRequest'}}}}
       responses:
         '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/TokenResponse'}}}}
         '401': {description: INVALID_CREDENTIALS, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '403': {description: ACCOUNT_DISABLED, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '423': {description: ACCOUNT_LOCKED (5 consecutive failures -> 15 min), content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '429': {description: RATE_LIMITED, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /me:
     get:
       operationId: getMe
@@ -322,9 +327,11 @@ paths:
     get:
       operationId: listBriefs
       x-module: brief
-      description: scope=me -> caller's briefs (any status); scope=team -> published briefs of all users.
+      description: |
+        scope=me -> caller's briefs (any status); scope=team -> published briefs of all users;
+        scope=review -> pending_review briefs the caller may review (own ones; pm/admin: everyone's).
       parameters:
-        - {name: scope, in: query, schema: {type: string, enum: [me, team], default: me}}
+        - {name: scope, in: query, schema: {type: string, enum: [me, team, review], default: me}}
         - {name: status, in: query, schema: {$ref: '#/components/schemas/BriefStatus'}}
         - {$ref: '#/components/parameters/page'}
         - {$ref: '#/components/parameters/size'}
@@ -341,7 +348,7 @@ paths:
     get:
       operationId: getBrief
       x-module: brief
-      description: Owner sees any status; others only published (else 404 BRIEF_NOT_FOUND).
+      description: Owner and pm/admin see any status; other users only published (else 404 BRIEF_NOT_FOUND).
       parameters: [{$ref: '#/components/parameters/brief_id_path'}]
       responses:
         '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/BriefDetail'}}}}
@@ -353,6 +360,7 @@ paths:
       x-roles: [analyst, pm]
       description: |
         Resumes the interrupted LangGraph thread. Reviewer must be the owner or a pm (else 403 FORBIDDEN).
+        Numbers in final_md must be written with explicit signs for changes (+5.2% / -3.0%), like the draft.
         edit_approve requires final_md, which is number-checked against the brief's events (422
         BRIEF_NUMBER_MISMATCH, details.numbers lists the offending numbers). Not pending -> 409 BRIEF_NOT_PENDING.
       parameters: [{$ref: '#/components/parameters/brief_id_path'}]
@@ -396,7 +404,7 @@ paths:
       operationId: askQuestion
       x-module: search
       description: |
-        Server-Sent Events (text/event-stream). Events, in order:
+        Server-Sent Events (text/event-stream), sse-starlette EventSourceResponse(sep="\n"). Events, in order:
           `evidence` data=QAEvidence (citations numbered 1..n),
           `token`    data={"text": str} (many),
           `done`     data=QAResult,
@@ -500,7 +508,8 @@ paths:
     get:
       operationId: getJob
       x-module: ops
-      x-roles: [admin]
+      x-roles: [analyst, pm, admin]
+      description: admin sees every job; other users only jobs they created (else 404 JOB_NOT_FOUND).
       parameters: [{$ref: '#/components/parameters/job_id_path'}]
       responses:
         '200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/Job'}}}}
@@ -531,9 +540,10 @@ paths:
     get:
       operationId: jobEvents
       x-module: ops
-      x-roles: [admin]
+      x-roles: [analyst, pm, admin]
       description: |
-        SSE (EventSource; token via ?access_token=). First event `progress` with the current DB state, then every
+        Same visibility as getJob. Uses core.auth.current_user_sse (the only kind of route that accepts ?access_token=).
+        SSE (EventSource). Events are separated by a blank line using "\n" (sse-starlette sep="\n"). First event `progress` with the current DB state, then every
         Redis progress message as `progress` (data=JobProgress); `ping` comment every 15 s; stream ends after a
         progress event whose status is succeeded|failed|cancelled.
       parameters: [{$ref: '#/components/parameters/job_id_path'}]
@@ -584,7 +594,7 @@ components:
              REPORT_NOT_FOUND, PAGE_NOT_FOUND, PDF_NOT_AVAILABLE, BRIEF_NOT_FOUND, BRIEF_NOT_PENDING, BRIEF_IN_PROGRESS,
              BRIEF_NUMBER_MISMATCH, JOB_NOT_FOUND, JOB_NOT_RETRYABLE, JOB_NOT_CANCELLABLE, EVAL_RUN_NOT_FOUND,
              SIGNAL_RUN_NOT_FOUND, GRAPH_NODE_NOT_FOUND, INVALID_DATE_RANGE, LLM_UNAVAILABLE, LLM_SCHEMA_INVALID,
-             MODEL_SERVER_UNAVAILABLE, DEPENDENCY_UNAVAILABLE, UPSTREAM_ERROR, CONFLICT, INTERNAL_ERROR]
+             MODEL_SERVER_UNAVAILABLE, DEPENDENCY_UNAVAILABLE, UPSTREAM_ERROR, CONFLICT, RATE_LIMITED, INTERNAL_ERROR]
     Error:
       type: object
       required: [error]
@@ -607,7 +617,7 @@ components:
       enum: [meta_only, pending, downloading, downloaded, parsing, parsed, extracting, extracted, download_failed,
              parse_failed, extract_failed]
     RatingLevel: {type: integer, minimum: 1, maximum: 5, description: 5 strong_buy .. 1 strong_sell}
-    BriefStatus: {type: string, enum: [drafting, pending_review, published, rejected, failed]}
+    BriefStatus: {type: string, enum: [drafting, pending_review, published, rejected, failed, expired], description: 'pending_review older than 20 h -> expired (frees the slot for the next brief)'}
     JobStatus: {type: string, enum: [queued, running, succeeded, failed, cancelled]}
     JobKind:
       type: string
@@ -943,7 +953,7 @@ components:
       type: object
       required: [report_id, stock_code, stock_name, broker_id, broker_name, title, report_date, rating_norm, rating_raw,
                  target_price, target_price_source, broker_rating_raw, status, has_pdf, industry, em_rating_raw,
-                 pdf_rating_raw, parser, page_count, analysts,
+                 pdf_rating_raw, parser, page_count, index_status, changes_status, graph_status, analysts,
                  forecasts, em_mismatches, points, dropped_points, mentions, themes, issues]
       properties:
         report_id: {type: string}
@@ -965,6 +975,9 @@ components:
         pdf_rating_raw: {type: [string, 'null']}
         parser: {type: [string, 'null'], description: mineru | docling | null}
         page_count: {type: [integer, 'null'], description: parsed page count if parsed, else reports.page_count}
+        index_status: {type: string, enum: [pending, done, failed]}
+        changes_status: {type: string, enum: [pending, done, failed]}
+        graph_status: {type: string, enum: [pending, done, failed]}
         analysts: {type: array, items: {$ref: '#/components/schemas/AnalystView'}}
         forecasts: {type: array, items: {$ref: '#/components/schemas/Forecast'}}
         em_mismatches: {type: array, items: {$ref: '#/components/schemas/EpsMismatch'}, description: eps years where |pdf/em - 1| >= 1%}
@@ -989,9 +1002,13 @@ components:
         expires_in: {type: integer}
     PipelineStatus:
       type: object
-      required: [counts, parse_set, parse_set_size, parse_limit, window_days]
+      required: [counts, stages, parse_set, parse_set_size, parse_limit, window_days]
       properties:
         counts: {type: object, additionalProperties: {type: integer}, description: status -> report count (all statuses present, 0 if none)}
+        stages:
+          type: object
+          description: for extracted reports, '<stage>_<state>' -> count, e.g. index_pending, changes_failed, graph_done (all 9 keys present)
+          additionalProperties: {type: integer}
         parse_set: {type: array, items: {$ref: '#/components/schemas/StockCode'}}
         parse_set_size: {type: integer}
         parse_limit: {type: integer}
@@ -1320,6 +1337,10 @@ components:
     JobCreate:
       type: object
       required: [kind]
+      description: |
+        params allowed per kind (contracts/tasks.yaml job_kinds.*.params); unknown keys, a job_id key or wrong types
+        -> 422 VALIDATION_ERROR. ingest_backfill {start?: date, stock_codes?: [StockCode]}; ingest_incremental {days?: 1..60};
+        prices_sync {start?: date}; analytics_recompute {start?: date}; ingest_universe / pipeline_sweep / graph_rebuild {}.
       properties:
         kind: {$ref: '#/components/schemas/JobKind'}
         params: {type: object, additionalProperties: true, default: {}}

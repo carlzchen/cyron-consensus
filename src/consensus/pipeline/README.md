@@ -23,3 +23,17 @@
 
 ## 测试要点
 并发领取（两个线程同时 download 同一篇，只有一个真的下载）；非 PDF 内容；超大文件；模型服务不可用不计失败；sweep 的三种回退。
+
+
+## 评审修订（2026-10-26，优先于本文前面的内容）
+- enqueue_pending 按 (stock_code, report_date) **升序**投递；每次投递任务时写 `reports.queued_at = utcnow()`。
+- 去重：同一 pdf_sha256 已有报告 parsed / extracted → 把它的 parsed_docs 复制一份（_id 换成本 report_id）、parser 同步，直接 parsed，
+  不调用模型服务。
+- 下载只允许 host = `pdf.dfcfw.com` 的 https 链接，`follow_redirects=False`（3xx 视为失败）；report_id 先校验格式。
+- parse_report 错误：AppError(MODEL_SERVER_UNAVAILABLE) → 回到 downloaded、不计失败；AppError(UPSTREAM_ERROR)（413 / 422 / 502）→
+  parse_failed、attempts+1。
+- sweep：① 卡住的 downloading / parsing / extracting 超过 30 分钟回退；② pending / downloaded / parsed 且 queued_at 为空或早于 24 小时
+  才重投（每类最多 200 篇）；③ *_failed 且 attempts < 3 重投；④ 下游阶段：extracted 且 index_status ∈ (pending, failed) 且 stage_attempts < 3
+  且 updated_at 早于 30 分钟 → index_report；index done 且 changes ∈ (pending, failed) → changes_report；changes done 且 graph ∈ (pending,
+  failed) → project_report。
+- GET /pipeline/status 增加 `stages`（9 个键 index_pending … graph_failed，只统计 extracted 报告）。

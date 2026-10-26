@@ -34,13 +34,17 @@ def test_jobs_lifecycle(mysql, redis):
 def test_auth_roundtrip(api_client, make_user, auth_headers):
     from fastapi import APIRouter, Depends
 
-    from consensus.core.auth import CurrentUser, current_user, require_role
+    from consensus.core.auth import CurrentUser, current_user, current_user_sse, require_role
 
     r = APIRouter()
 
     @r.get("/_probe")
     def probe(u: CurrentUser = Depends(current_user)):
         return {"id": u.id, "role": u.role}
+
+    @r.get("/_sse")
+    def sse(u: CurrentUser = Depends(current_user_sse)):
+        return {"id": u.id}
 
     @r.get("/_admin")
     def admin(u: CurrentUser = Depends(require_role("admin"))):
@@ -57,7 +61,8 @@ def test_auth_roundtrip(api_client, make_user, auth_headers):
     assert resp.status_code == 403
     assert resp.json()["error"]["code"] == "FORBIDDEN"
     tok = auth_headers(user)["Authorization"][7:]
-    assert api_client.get(f"/api/v1/_probe?access_token={tok}").status_code == 200
+    assert api_client.get(f"/api/v1/_probe?access_token={tok}").status_code == 401
+    assert api_client.get(f"/api/v1/_sse?access_token={tok}").status_code == 200
 
 
 def test_storage_roundtrip(minio):
@@ -127,3 +132,33 @@ def test_neo4j(neo4j):
     with neo4j.session() as s:
         s.run("MERGE (c:Company {code: '000333'}) SET c.name = '美的集团'")
         assert s.run("MATCH (c:Company) RETURN count(c) AS n").single()["n"] == 1
+
+
+def test_langgraph_redis_checkpoint_survives_restart(redis):
+    """US-09 AC4 relies on RedisSaver on Redis 8 (JSON + Search modules) resuming an interrupted thread."""
+    from typing import TypedDict
+
+    from langgraph.checkpoint.redis import RedisSaver
+    from langgraph.graph import END, START, StateGraph
+    from langgraph.types import Command, interrupt
+
+    class S(TypedDict):
+        draft: str
+        decision: str
+
+    g = StateGraph(S)
+    g.add_node("write", lambda s: {"draft": "d"})
+    g.add_node("review", lambda s: {"decision": interrupt({"draft": s["draft"]})})
+    g.add_edge(START, "write")
+    g.add_edge("write", "review")
+    g.add_edge("review", END)
+    from consensus.core.config import get_settings
+
+    _redis_url = get_settings().redis_url
+    cfg = {"configurable": {"thread_id": "brief-test"}}
+    with RedisSaver.from_conn_string(_redis_url) as cp:
+        cp.setup()
+        out = g.compile(checkpointer=cp).invoke({"draft": "", "decision": ""}, cfg)
+        assert "__interrupt__" in out
+    with RedisSaver.from_conn_string(_redis_url) as cp2:
+        assert g.compile(checkpointer=cp2).invoke(Command(resume="approve"), cfg)["decision"] == "approve"

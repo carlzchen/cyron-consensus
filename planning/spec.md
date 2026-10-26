@@ -122,33 +122,35 @@
 ### 4.4 FY1 / FY2 与 12 个月远期 EPS
 
 - 日期 d 的 FY1：若 d 在当年 5 月 1 日及以后，FY1 = d.year；否则 FY1 = d.year − 1（上一年年报 4 月 30 日前披露）。FY2 = FY1 + 1。
-- 12 个月远期 EPS：`fwd_eps(d) = w · EPS_FY1 + (1 − w) · EPS_FY2`，其中 `w = (FY1 年 12 月 31 日 − d) 的天数 / 365`，截断到 [0, 1]。
+- 12 个月远期 EPS 按**日历年**混合（与 FY1 显示标签无关，保证 4/30 → 5/1 连续）：`fwd_eps(d) = w · EPS(d.year) + (1 − w) · EPS(d.year + 1)`，`w = (d.year 年 12 月 31 日 − d) 的天数 / 365`，截断到 [0, 1]（`core.fiscal.fwd_value`）。
 
 ### 4.5 一致预期快照
 
 对股票 s、指标 m、财年 y、日期 d：
-- 每家券商取 `report_date ∈ (d − 90 天, d]` 内**最新**的一条预测（同一天多篇取 report_id 最大的）；`source` 优先 pdf，没有 pdf 再用 eastmoney。
+- 对每个 (券商, 指标, 财年)：取 `asof − 90 天 < report_date ≤ asof`（即最近 90 个自然日，含当天）内、**有该指标该财年预测**的最新一篇报告的值（同一天多篇取 report_id 最大的）；同一篇报告里 `source = pdf` 优先于 eastmoney。
 - 输出：`n_brokers`、`mean`、`median`、`std`（样本标准差，n ≥ 2 时才有）、`high`、`low`、`dispersion = std / |mean|`（|mean| < 0.01 时为 null）。
-- 每天收盘后（19:30 任务）给每只沪深300 股票、每个指标、FY1–FY3 写一条快照（只追加，`(stock_code, metric, fiscal_year, asof_date)` 唯一）。回填时按每个交易日重算历史快照。
+- 每个交易日 19:40（`consensus.analytics.snapshot_daily`）给**每只**沪深300 股票（不论当天有无新报告）、每个指标、FY1–FY1+2 写当天快照（`(stock_code, metric, fiscal_year, asof_date)` 唯一，upsert）。新报告或回填触发 `recompute_stock(code, start)`：删除该股票 asof ≥ start 的快照后按交易日重算（一个事务）。消费方取「asof ≤ t 的最近一条快照」。
 
 ### 4.6 预测修正
 
-- 一条新预测 vs **同一券商**对同一股票、同一指标、同一财年的上一条预测（上一条的 report_date 在 180 天内）：`revision_pct = new / old − 1`；|old| < 0.01 时为 null，只记方向（up / down / flat，|变化| < 0.5% 为 flat）。
-- 评级变化：同一券商对同一股票的上一篇（365 天内）`rating_norm` 不同 → `upgrade` / `downgrade`；首次覆盖 → `initiate`。
+- 一条新预测 vs **同一券商**对同一股票、同一指标、同一财年的上一条预测（上一条的 report_date 在 180 天内），使用有效预测（同报告 pdf 优先）：
+  `direction = sign(new − old)`（亏损收窄 −1.00 → −0.50 是 up）；|old| ≥ 0.01 时 `change_pct = (new − old) / |old|`，|change_pct| < 0.005 记 flat；|old| < 0.01 时 change_pct = NULL，|new − old| < 0.005 记 flat。
+- 评级变化**只用 `em_rating_norm`**（东财统一口径，所有报告都有；PDF 评级只展示，否则同一券商相邻两篇一篇解析一篇没解析会产生假变化）：同一券商对同一股票的上一篇（365 天内）等级不同 → rating_change up / down；365 天内没有上一篇 → initiate。
+- revision_events 是派生表：`recompute_stock` 先删除该股票全部 revision_events 再按报告日期顺序重算（一个事务），避免迟到的老报告或重新抽取留下陈旧行。
 - 目标价变化：同上，`target_price` 两者都有时记 `tp_change_pct`。
-- 「首个变动券商」：某股票 FY1 一致预期在 10 个交易日内变动超过 3% 时，按时间排序第一家朝同一方向修正的券商。
+- 「首个变动券商」：固定一个财年 y（窗口起点的 FY1），比较 y 的一致预期均值在交易日 t 与 t−10 的变化，|变化| > 3% 的区间（相邻重叠区间合并）里，第一家朝同一方向修正 y 年 eps 的券商。
 
 ### 4.7 信号研究（只做检验）
 
 - 样本：沪深300 **当前**成分股（幸存者偏差在报告里写明并单列）；2 年回填的每个月末。
 - 目标财年：东财只保留 currentYear−1 起的预测（§1），所以每个月末 t 的修正动量用 12 个月远期 EPS，FY1 缺失时退化为「t 时刻 ≥ FY1 且在 t 和 t−63 交易日两个时点都有 ≥ 3 家券商覆盖的最早财年」；结果里记录每个月实际使用的财年。
-- 修正动量：`rev_mom(t) = (fwd_eps(t) − fwd_eps(t − 63 个交易日)) / close(t)`；修正广度：`breadth(t) = (上调数 − 下调数) / 修正总数`（过去 63 个交易日，FY1 eps）。
-- 检验：月度截面 Spearman RankIC（对下个月收益）、IC 均值、ICIR、t 值、五分组收益；评级上调事件研究：事件日 = 报告日（若非交易日取下一个交易日），CAR[0, +20] 相对沪深300，均值、t 值、样本数。行情来自 akshare（前复权日线），按天缓存。
+- 修正动量：在 t 和 t−63 交易日**用同一对日历年 (t.year, t.year+1)**（权重各按自己的日期）算一致预期远期 EPS，`rev_mom(t) = fwd(t) / fwd(t−63) − 1`，|fwd(t−63)| < 0.01 时该股票该月无信号（不除以价格，避免高价股信号被机械压小）；缺年份时按上面的目标财年规则退化为单一财年，并记录。修正广度：`breadth(t) = (上调数 − 下调数) / 修正总数`（过去 63 个交易日的 eps_revision，财年 = t.year，修正总数 < 3 无信号）。
+- 检验：月度截面 Spearman RankIC（对下个月收益 close(下月末)/close(t) − 1）、IC 均值、ICIR = mean/std、t = mean/std·√n、五分组收益；评级上调事件研究：day 0 = 报告日当天或之后第一个交易日（研报常在收盘后发布，day 0 收益仍计入，结果里说明），每日超额收益 = 个股日收益 − 沪深300 日收益（close-to-close），CAR[0, k] 为 0..k 累加，第 k 天 t = 均值 / (标准差 / √n)；个股停牌日（无价格）超额收益记 0。行情来自 akshare 前复权日线，**每次同步都按全区间重新拉取覆盖**（前复权历史在除权后会整体变化，增量追加会混用复权基准）。
 - 页面和 README 写清楚：样本只有约 24 个月、有幸存者偏差、未扣交易成本、**不是策略业绩**。
 
 ### 4.8 PDF 抽取
 
-1. **解析**：MinerU（pipeline 后端）→ 页面块（标题 / 段落 / 表格 HTML / 图片说明），带页码和 bbox；失败或超时（120 秒）→ Docling；都失败 → 状态 `parse_failed`。
+1. **解析**：MinerU 4（`tier=standard`，实测 5–6 页 20–40 秒）→ 页面块（标题 / 段落 / 表格 HTML / 图片说明），带页码和 bbox；失败或超时（模型服务内部预算 240 秒）→ Docling；都失败 → 状态 `parse_failed`（计入失败）。同一 sha256 的 PDF 已被别的报告解析过 → 直接复制其 parsed_docs，不再调用模型。
 2. **盈利预测表**（代码解析，不用 LLM）：找表头含 `2025A/2026E/…` 或 `2026E` 这类年份列、行名匹配 `营业收入|营业总收入|归母净利润|归属母公司净利润|EPS|每股收益` 的表格；单位从表头或表注识别（元 / 万元 / 百万元 / 亿元）；只取带 E（预测）的年份。识别不到 → LLM 兜底抽取，`method = llm`，并必须通过 4.9 的数字校验。
 3. **LLM 结构化抽取**（JSON Schema 约束，`contracts/types/llm/*.schema.json`）：
    - 评级原文、目标价（元）、分析师（姓名 + 执业证书编号 S 开头 13 位）；
@@ -165,10 +167,12 @@
 ### 4.10 观点变化
 
 对报告 r（券商 b、股票 s），上一篇 r′ = 同一券商对 s 在 365 天内最近一篇**已抽取**的报告：
-- 对 r 的每个已校验论点 p：在 r′ 的同类（kind 相同）已校验论点里用 BGE-M3 稠密向量取 top-3 → bge-reranker 打分 → 最高分 ≥ 0.5 的进入 LLM 判定 `same | strengthened | weakened | changed`；没有候选或最高分 < 0.5 → `new`。
+- r′ 必须 `index_status = done`（它的论点已在 Milvus）；不存在或未就绪 → baseline = none（之后由「后继重算」修正，见下）。
+- 对 r 的每个已校验论点 p：在 r′ 的同类（kind 相同）已校验论点里用 BGE-M3 稠密向量取 top-3 → bge-reranker 打分 → 最高分 ≥ 0.5 的进入 LLM 判定 `same | strengthened | weakened | changed`；没有候选或最高分 < 0.5 → `new`。上一篇论点的 kind / text / quote / page 快照写进 argument_changes（上一篇被重新抽取后仍能显示「上次原文」）。
 - r′ 中没有被任何 p 匹配上的论点 → `dropped`。
 - 跨券商「独家观点」：p 与其他券商 90 天内同一股票的论点最高 rerank 分 < 0.3 → `unique = true`。
 - 结果入库 `argument_changes`；r′ 不存在 → 全部为 `new`，`baseline = none`。
+- **后继重算**：changes_report(r) 完成后，若同一券商同一股票存在 365 天内的后一篇 r″（index_status = done）且它的 argument_changes 基准不是 r（prev_report_id ≠ r 或 baseline = none），把 r″.changes_status 置 pending 并投递 changes_report(r″)。重新抽取 r 时同样处理 r 的后继。流水线按 (stock_code, report_date) **升序**处理，回填时大部分报告第一次就有正确基准。
 
 ### 4.11 图谱（Neo4j）
 
@@ -182,16 +186,17 @@
 
 - 切块：按 MinerU 块结构；表格整块（标题 + 表头 + markdown 表）为一块；段落在同一标题下合并到约 500 字，不跨标题；每块元数据：report_id、stock_code、broker、report_date、page_start、page_end、block_type。
 - Milvus 2.5 集合 `chunks`：`dense`（BGE-M3 1024 维，COSINE，HNSW）、`sparse`（BGE-M3 稀疏，SPARSE_INVERTED_INDEX，IP）、`text` 上的 BM25 函数（`analyzer: chinese`）。集合 `points`：论点稠密向量（观点变化和独家观点用）。
-- 问答：过滤（股票、券商、日期区间）→ hybrid_search 三路 + RRF(k=60) 取 top-30 → bge-reranker 取 top-8 → LLM 回答，每句标 `[report_id p.N]` → 校验：引用必须在证据里、数字必须在证据原文里；不通过带错误重写 1 次；仍不通过 → 返回证据列表 + 「无法生成可靠回答」。
+- 问答：过滤（股票、券商、日期区间）→ hybrid_search 三路 + RRF(k=60) 取 top-30 → bge-reranker 取 top-8 → LLM 回答，每句末尾 `[n]` → 校验（**逐句**）：引用 n 在 1..8；含数字的句子必须有引用，且数字必须出现在**该句引用的证据**原文里（`core.verify`，带符号）；不通过带错误重写 1 次；仍不通过 → 返回证据列表 + 「无法生成可靠回答」。前端渲染答案用 marked + DOMPurify（研报文本可能经 LLM 注入 HTML）。
 
 ### 4.13 晨报（LangGraph）
 
-- 触发：每个交易日 07:45（增量任务之后）给每个用户的关注列表生成草稿；也可手动生成。
-- 事件窗口：上一份已发布晨报的生成时间（没有则 24 小时前）到现在。
+- 触发：早上的增量任务（07:30）结束时投递 `generate_all`；08:30 beat 兜底（当天已为该用户生成过的跳过）；也可手动生成。
+- 事件窗口：按**事件行的写入时间 created_at**（应用代码用 utcnow() 写入，不用数据库默认值）：上一份已发布晨报的 window_end（没有则 24 小时前）到现在；window_end = 实际用到的最大 created_at。这样凌晨才解析完的研报事件不会漏掉。
+- 待复核超过 20 小时的晨报自动 `expired`（腾出名额给下一份）；drafting 超过 30 分钟的视为卡住 → failed。
 - 事件：新报告、评级变化、目标价变化 ≥ 5%、EPS 修正 |≥ 2%|、FY1 一致预期变化 ≥ 1%、新增 / 删除论点、独家观点、新的产业链关系（evidence_count 从 0 变 1）。
 - 打分（代码）：评级变化 5、一致预期变化 4、目标价变化 3、EPS 修正 3、独家观点 2、新增 / 删除论点 2、新关系 1、新报告 1；同一股票事件合并；按股票总分排序，最多 15 只。
-- 流程：收集事件（代码）→ 排序（代码）→ LLM 写每只股票 1–3 句 + 全局摘要 → 校验（数字必须在事件 JSON 里；引用必须是事件里的 report_id + page）→ 不通过重写 1 次 → 仍不通过用模板文字 → **interrupt 等待复核**（批准 / 编辑后批准 / 驳回）→ 发布。
-- 复核：analyst 或 pm；编辑后的文字也要再过一遍数字校验；审计记录（谁、何时、改了什么）入库。检查点存 Redis（`langgraph-checkpoint-redis`），服务重启不丢。
+- 流程：收集事件（代码）→ 排序（代码）→ LLM 写每只股票 1–3 句 + 全局摘要 → 校验（`core.verify`；**每只股票一节里的数字必须来自该股票自己的事件 facts**；引用必须是该股票的事件；变化幅度必须带符号 +5.2% / −3.0%）→ 不通过重写 1 次 → 仍不通过用模板文字 → **interrupt 等待复核**（批准 / 编辑后批准 / 驳回）→ 发布。
+- 复核：本人或 pm（pm 能看到所有人待复核的晨报：`GET /briefs?scope=review`）；编辑后的文字也要再过一遍数字校验；审计记录（谁、何时、改了什么）入库。检查点存 Redis 8（RedisSaver 需要 Redis 8 自带的 JSON / Search 模块），服务重启不丢；thread_id = `brief-{uuid}`。
 
 ---
 
@@ -223,7 +228,7 @@
 **US-05 PDF 下载与解析**：作为管理员，我想要解析关注股最近 12 个月的研报，以便抽取全文信息。
 - AC1 PDF 存 MinIO（键 `reports/{stock_code}/{report_id}.pdf`），记录 sha256 和大小；同一 sha256 不重复解析。
 - AC2 解析结果（块、表格、页文本）存 MongoDB；状态 `pending → downloading → downloaded → parsing → parsed → extracting → extracted`，失败进入 `*_failed` 并可重试。
-- AC3 页面显示解析进度（Redis 推送）。
+- AC3 管理页显示流水线进度（`GET /pipeline/status` 每 10 秒轮询：各状态计数与下游阶段计数）。
 
 **US-06 结构化抽取**：作为研究员，我想要看到每篇研报的评级、目标价、盈利预测、论点、提及公司和主题，每项带原文页码。
 - AC1 盈利预测表代码解析成功的报告，指标值与原表一致（单位换算正确）。
@@ -270,10 +275,10 @@
 
 ## 6. 非功能需求
 
-- **部署**：本机 `docker compose`（Nginx、api、worker、beat、MySQL 8.4、MongoDB 7、Redis 7.4、MinIO、Milvus 2.5 standalone + etcd、Neo4j 5 community）；模型服务（MinerU、Docling、BGE-M3、bge-reranker-v2-m3）在宿主机原生运行（Apple Silicon MPS），容器通过 `host.docker.internal` 访问。
-- **内存**：所有容器设 `mem_limit`，合计 ≤ 6.5 GB（Docker Desktop 当前 8 GB）。
+- **部署**：本机 `docker compose`（Nginx、api、worker、worker-parse、beat、MySQL 8.4、MongoDB 7、Redis 8.2、MinIO、Milvus 2.5 standalone + etcd、Neo4j 5 community）；模型服务（MinerU、Docling、BGE-M3、bge-reranker-v2-m3）在宿主机原生运行（Apple Silicon MPS），容器通过 `host.docker.internal` 访问。
+- **内存**：所有容器设 `mem_limit`，合计 ≤ 6.5 GB（Docker Desktop 当前 8 GB）；宿主机模型服务另需约 4–6 GB（MinerU + BGE-M3 + reranker），16 GB 的 Mac 上回填期间不要同时跑测试。
 - **磁盘**：MinIO + Milvus + MongoDB 合计 ≤ 20 GB；admin 页面显示占用。
-- **性能**：股票页一致预期接口 p95 < 300 ms（MySQL 索引 + Redis 缓存 10 分钟）；问答首字 < 5 秒（不含 LLM 排队）；解析吞吐取决于 MinerU，目标 ≥ 100 篇/小时。
+- **性能**：股票页一致预期接口 p95 < 300 ms（MySQL 索引 + Redis 缓存 10 分钟）；问答首字 < 5 秒（不含 LLM 排队）；解析吞吐取决于 MinerU（串行），实测 5–6 页 20–40 秒，目标 ≥ 60 篇/小时；首次回填按 10 只 → 60 只分批。
 - **安全**：所有密钥只在 `.env`（`make env` 随机生成），容器 `env_file` 注入；默认密钥时服务拒绝启动（fail closed）；JWT 密钥 ≥ 32 字节；日志不记 PDF 正文；MinIO 桶私有，只发 15 分钟预签名链接；模型服务只监听 127.0.0.1 + 服务令牌。
 - **测试**：CI 不联网（外部 HTTP 用 respx + 录制的真实响应样本）；需要容器的测试标 `@pytest.mark.integration`（testcontainers，随机端口）；LLM 只用 FakeLLM；模型服务用 fake 客户端。
 - **可观测**：loguru 结构化日志、请求 ID、每个后台任务的耗时和结果入库。

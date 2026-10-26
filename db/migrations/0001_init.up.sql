@@ -81,6 +81,11 @@ CREATE TABLE reports (
   parser VARCHAR(10) NULL,
   attempts INT NOT NULL DEFAULT 0,
   last_error VARCHAR(1000) NULL,
+  queued_at DATETIME(6) NULL,
+  index_status VARCHAR(8) NOT NULL DEFAULT 'pending',
+  changes_status VARCHAR(8) NOT NULL DEFAULT 'pending',
+  graph_status VARCHAR(8) NOT NULL DEFAULT 'pending',
+  stage_attempts INT NOT NULL DEFAULT 0,
   created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
   CONSTRAINT fk_reports_stock FOREIGN KEY (stock_code) REFERENCES stocks(code) ON DELETE RESTRICT,
@@ -95,7 +100,12 @@ CREATE TABLE reports (
     'extracting','extracted','download_failed','parse_failed','extract_failed')),
   INDEX ix_reports_stock_date (stock_code, report_date),
   INDEX ix_reports_broker_stock_date (broker_id, stock_code, report_date),
+  CONSTRAINT ck_reports_stages CHECK (index_status IN ('pending','done','failed') AND
+    changes_status IN ('pending','done','failed') AND graph_status IN ('pending','done','failed')),
   INDEX ix_reports_status (status, updated_at),
+  INDEX ix_reports_queued (status, queued_at),
+  INDEX ix_reports_date (report_date, report_id),
+  INDEX ix_reports_stages (status, index_status, changes_status, graph_status),
   INDEX ix_reports_sha (pdf_sha256)
 );
 
@@ -226,7 +236,8 @@ CREATE TABLE mentions (
   CONSTRAINT fk_mentions_linked FOREIGN KEY (linked_code) REFERENCES stocks(code) ON DELETE SET NULL,
   CONSTRAINT ck_mentions_rel CHECK (relation IN ('customer','supplier','competitor','peer','partner')),
   INDEX ix_mentions_report (report_id),
-  INDEX ix_mentions_linked (linked_code)
+  INDEX ix_mentions_linked (linked_code, stock_code),
+  INDEX ix_mentions_pair (stock_code, linked_code, relation)
 );
 
 CREATE TABLE argument_changes (
@@ -236,6 +247,10 @@ CREATE TABLE argument_changes (
   change_key VARCHAR(60) NOT NULL,
   point_id VARCHAR(40) NULL,
   prev_point_id VARCHAR(40) NULL,
+  prev_kind VARCHAR(10) NULL,
+  prev_text VARCHAR(500) NULL,
+  prev_quote VARCHAR(1000) NULL,
+  prev_page SMALLINT NULL,
   label VARCHAR(14) NOT NULL,
   rerank_score DECIMAL(20,6) NULL,
   is_unique_view TINYINT(1) NOT NULL DEFAULT 0,
@@ -311,7 +326,7 @@ CREATE TABLE briefs (
   CONSTRAINT fk_briefs_reviewer FOREIGN KEY (reviewer_id) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT uq_briefs_active UNIQUE (active_user),
   CONSTRAINT uq_briefs_thread UNIQUE (thread_id),
-  CONSTRAINT ck_briefs_status CHECK (status IN ('drafting','pending_review','published','rejected','failed')),
+  CONSTRAINT ck_briefs_status CHECK (status IN ('drafting','pending_review','published','rejected','failed','expired')),
   CONSTRAINT ck_briefs_window CHECK (window_end > window_start),
   INDEX ix_briefs_user (user_id, created_at),
   INDEX ix_briefs_status (status, created_at)

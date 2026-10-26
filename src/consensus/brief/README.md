@@ -23,3 +23,14 @@ spec §4.13。LangGraph StateGraph + `langgraph.checkpoint.redis.RedisSaver`（`
 - `consensus.brief.generate_for_user(brief_id)`：运行图到 interrupt。
 ## HTTP
 契约 `/briefs*`。POST /briefs：插入 drafting（唯一冲突 → 409 BRIEF_IN_PROGRESS）→ 投任务 → 202。
+
+
+## 评审修订（2026-10-26，优先于本文前面的内容）
+- 可见性：本人与 pm / admin 能看任何状态；`GET /briefs?scope=review` = 可复核的 pending_review（本人的；pm / admin 是所有人的）。
+- thread_id = `brief-{uuid4().hex}`，插入时生成。
+- generate_all 开始时：pending_review 超过 20 小时 → expired（audit fail，comment "expired"）；drafting 超过 30 分钟 → failed；
+  当天（北京时间）已经为该用户生成过晨报（任何状态，手动生成的除外）的用户跳过。
+- 事件窗口按事件行 created_at（revision_events / argument_changes / mentions / consensus_snapshots），见 spec §4.13；
+  window_end = 实际用到的最大 created_at（没有事件时 = now）。
+- 校验：每只股票一节的数字只允许来自该股票事件的 facts；facts 里比例以小数字符串存（0.052），百分数写法由 core.verify 自动换算；
+  prompt 要求变化带符号（+5.2% / -3.0%），模板也带符号。

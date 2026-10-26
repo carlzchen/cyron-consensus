@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - uses: astral-sh/setup-uv@v6
-      - run: uv sync --frozen
+      - run: uv sync --frozen --all-packages
       - uses: actions/setup-node@v4
         with: {node-version: "22", cache: npm, cache-dependency-path: web/package-lock.json}
       # Integration tests use testcontainers (Docker is available on ubuntu-latest runners).

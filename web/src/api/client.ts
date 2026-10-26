@@ -99,7 +99,7 @@ export async function postSSE(path: string, body: unknown, handlers: SSEHandlers
   for (;;) {
     const { value, done } = await reader.read()
     if (done) break
-    buf += decoder.decode(value, { stream: true })
+    buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
     let idx: number
     while ((idx = buf.indexOf('\n\n')) >= 0) {
       const raw = buf.slice(0, idx)

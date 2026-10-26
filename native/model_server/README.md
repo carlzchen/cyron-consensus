@@ -29,3 +29,8 @@ items = render_content_list(
 `BGEM3FlagModel("BAAI/bge-m3", use_fp16=True)`，`encode(texts, return_dense=True, return_sparse=True)`：dense L2 归一化；sparse 为
 `lexical_weights`（token id → 权重）。`FlagReranker("BAAI/bge-reranker-v2-m3", use_fp16=True).compute_score(pairs, normalize=True)`。
 模型目录：环境变量 `CC_EMBED_MODEL` / `CC_RERANK_MODEL`（默认 HuggingFace 名称）。
+
+
+## 评审修订（2026-10-26，优先于本文前面的内容）
+- 每个解析器预算 120 秒，总预算 240 秒；`PYTORCH_ENABLE_MPS_FALLBACK=1` 已写进 .env.example 和 make model-server。
+- 错误码：两个解析器都失败 → 502；文件过大 → 413；参数错 → 422；令牌错 → 401（客户端据此区分「稍后再试」和「这份输入有问题」）。

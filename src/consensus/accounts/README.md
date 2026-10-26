@@ -21,3 +21,11 @@
 
 ## 测试要点
 锁定流程（第 5 次失败后正确密码也 423；锁过期后能登录）；大小写用户名；停用用户的旧 token 401；两个请求并发加第 60/61 只（用两个线程）只能成功一个。
+
+
+## 评审修订（2026-10-26，优先于本文前面的内容）
+- 登录顺序：① `core.ratelimit.hit(f"login:{client_ip}", 20, 60)` 超限 → 429 RATE_LIMITED；② 用户不存在 → 401（仍对假哈希跑一次
+  verify_password）；③ locked_until > now → 423；④ 密码错 → 失败计数（data-model.md#users 的 SQL，注意是 `>= 5`）→ 401；
+  ⑤ 密码对但 is_active = 0 → 403 ACCOUNT_DISABLED；⑥ 成功。
+- 加关注的事务：**第一条语句**锁团队列表行（data-model.md#watchlist_items），再做所有权检查和计数。
+- 时间列（users.updated_at、watchlist_items.added_at）由应用写 utcnow()。

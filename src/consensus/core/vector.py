@@ -33,7 +33,7 @@ def _chunks_schema(c: MilvusClient):  # type: ignore[no-untyped-def]
     s = c.create_schema(auto_id=False, enable_dynamic_field=False)
     s.add_field("chunk_id", DataType.VARCHAR, is_primary=True, max_length=64)
     s.add_field(
-        "text", DataType.VARCHAR, max_length=8192, enable_analyzer=True, analyzer_params={"type": "chinese"}
+        "text", DataType.VARCHAR, max_length=16384, enable_analyzer=True, analyzer_params={"type": "chinese"}
     )
     s.add_field("dense", DataType.FLOAT_VECTOR, dim=DENSE_DIM)
     s.add_field("sparse", DataType.SPARSE_FLOAT_VECTOR)

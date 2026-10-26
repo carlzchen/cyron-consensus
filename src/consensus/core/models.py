@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
@@ -34,12 +35,21 @@ class HttpModelClient:
             raise AppError(
                 ErrorCode.MODEL_SERVER_UNAVAILABLE, f"model server unreachable: {type(e).__name__}", 503
             ) from e
-        if r.status_code >= 400:
+        if r.status_code in (401, 500, 503) or r.status_code >= 504:
+            # transient / misconfiguration: callers treat it as "try later" (no failure counted)
             raise AppError(
                 ErrorCode.MODEL_SERVER_UNAVAILABLE,
                 f"model server {path} -> {r.status_code}",
                 503,
                 {"body": r.text[:300]},
+            )
+        if r.status_code >= 400:
+            # 413 too large, 422 bad input, 502 both parsers failed: a real failure for THIS input (count it)
+            raise AppError(
+                ErrorCode.UPSTREAM_ERROR,
+                f"model server {path} -> {r.status_code}",
+                502,
+                {"status": r.status_code, "body": r.text[:300]},
             )
         return dict(r.json())
 
@@ -82,9 +92,13 @@ def _hash_vec(text: str, dim: int = DENSE_DIM) -> list[float]:
 @dataclass
 class FakeModelClient:
     """Deterministic double. Dense vectors: characters' bag-of-codepoints folded into DENSE_DIM, so texts that
-    share characters are similar. rerank: character-overlap ratio. parse: returns `parsed` (set by the test)."""
+    share characters are similar. rerank: `rerank_fn(query, doc)` if set (test thresholds such as 0.5 / 0.3
+    exactly), else character-overlap ratio. parse: `parse_by_prefer[prefer]` (doc or exception) if set, else
+    raises `parse_error` if set, else returns `parsed`."""
 
     parsed: ParsedDocument | None = None
+    rerank_fn: Callable[[str, str], float] | None = None
+    parse_by_prefer: dict[str, object] = field(default_factory=dict)
     parse_error: Exception | None = None
     calls: list[tuple[str, object]] = field(default_factory=list)
 
@@ -104,11 +118,18 @@ class FakeModelClient:
 
     def rerank(self, query: str, docs: list[str]) -> list[float]:
         self.calls.append(("rerank", len(docs)))
+        if self.rerank_fn is not None:
+            return [float(self.rerank_fn(query, d)) for d in docs]
         q = set(query)
         return [len(q & set(d)) / max(1, len(q | set(d))) for d in docs]
 
     def parse(self, pdf: bytes, prefer: Literal["mineru", "docling"] = "mineru") -> ParsedDocument:
         self.calls.append(("parse", prefer))
+        if prefer in self.parse_by_prefer:
+            r = self.parse_by_prefer[prefer]
+            if isinstance(r, Exception):
+                raise r
+            return r  # type: ignore[return-value]
         if self.parse_error:
             raise self.parse_error
         if self.parsed is None:

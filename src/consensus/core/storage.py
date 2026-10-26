@@ -64,8 +64,19 @@ def exists(key: str) -> bool:
         return False
 
 
+@lru_cache(maxsize=4)
+def _public_client(endpoint: str, key: str, secret: str, secure: bool) -> Minio:
+    # region given explicitly so presigning never needs a network round trip to the browser-facing endpoint
+    return Minio(endpoint, access_key=key, secret_key=secret, secure=secure, region="us-east-1")
+
+
 def presigned_url(key: str, minutes: int = 15) -> str:
-    return get_client().presigned_get_object(reports_bucket(), key, expires=timedelta(minutes=minutes))
+    """URL the BROWSER can open: signed for CC_MINIO_PUBLIC_ENDPOINT (e.g. 127.0.0.1:9000), not the in-cluster host."""
+    s = get_settings()
+    c = _public_client(
+        s.minio_public_endpoint or s.minio_endpoint, s.minio_access_key, s.minio_secret_key, s.minio_secure
+    )
+    return c.presigned_get_object(reports_bucket(), key, expires=timedelta(minutes=minutes))
 
 
 def report_key(stock_code: str, report_id: str) -> str:

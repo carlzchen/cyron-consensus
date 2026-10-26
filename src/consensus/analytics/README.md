@@ -21,3 +21,15 @@
 ## 测试要点
 窗口边界（第 90 天之外不算）；同一天同一券商两篇取 report_id 大者；pdf 优先 eastmoney；|old| < 0.01；flat 阈值 0.5%；
 首次覆盖 initiate；FY1 在 4/30 → 5/1 切换；缓存失效；首个变动券商的 10 交易日 / 3% 判定。
+
+
+## 评审修订（2026-10-26，优先于本文前面的内容）
+以 spec §4.4–§4.6 的新版为准，要点：
+- 窗口：`asof − 90 天 < report_date ≤ asof`；按 (券商, 指标, 财年) 取**有该预测**的最新报告；同报告 pdf 优先。
+- 修正：direction = sign(new − old)；change_pct = (new − old)/|old|（|old| ≥ 0.01）；flat 阈值见 spec。rating_change / initiate 只用 em_rating_norm。
+- 远期混合用日历年（core.fiscal.fwd_value）。首个变动券商固定财年比较。
+- recompute_stock(code, start)：锁 `core.cache.lock(f"analytics:{code}", 900)`；拿不到锁 → `SET dirty:analytics:{code} 1 EX 900` 后返回；
+  持锁者结束前检查 dirty，有则删 dirty 再算一遍。重算 = 一个事务内删除该股票全部 revision_events 与 asof ≥ start 的快照再插入。
+- 新任务 `consensus.analytics.snapshot_daily()`（beat 19:40）：对全部 in_csi300 股票写 asof = today_cn 的快照（不重算修正事件）。
+  recompute_all 可以复用同一个函数。
+- 交易日历用 `core.tradedays.trading_days`；关注集合用 `core.watch.user_set / team_set`。

@@ -70,7 +70,7 @@ erDiagram
 | locked_until | DATETIME(6) | 是 | | | 空 = 未锁定 |
 | created_at / updated_at | DATETIME(6) | 否 | | | |
 
-- 并发：登录失败计数用条件更新 `UPDATE users SET failed_logins = failed_logins + 1, locked_until = IF(failed_logins + 1 >= 5, :now + INTERVAL 15 MINUTE, locked_until) WHERE id = :id`。
+- 并发：登录失败计数用原子更新 `UPDATE users SET failed_logins = failed_logins + 1, locked_until = IF(failed_logins >= 5, :now + INTERVAL 15 MINUTE, locked_until) WHERE id = :id`（MySQL 单表 UPDATE 的 SET 从左到右求值，第二个赋值看到的已经是加 1 之后的值，所以是 `>= 5`：第 5 次失败时锁定）。
 
 ### stocks
 - 类型：实体表（全部 A 股，用于实体链接；沪深300 用 `in_csi300` 标记）　相关 story：US-02, US-03, US-06
@@ -147,10 +147,13 @@ erDiagram
 | parser | VARCHAR(10) | 是 | | CHECK in (mineru, docling) | 实际使用的解析器 |
 | attempts | INT | 否 | 0 | | 当前阶段失败次数 |
 | last_error | VARCHAR(1000) | 是 | | | |
+| queued_at | DATETIME(6) | 是 | | | 最近一次为当前状态投递任务的时间（sweep 去重：只重投 queued_at 早于 24 小时前的） |
+| index_status / changes_status / graph_status | VARCHAR(8) | 否 | 'pending' | CHECK in (pending, done, failed) | 下游三个阶段（只对 extracted 有意义）；重新抽取时三者都回到 pending |
+| stage_attempts | INT | 否 | 0 | | 下游阶段失败次数（≥ 3 不再自动重试） |
 | created_at / updated_at | DATETIME(6) | 否 | | | |
 
 - 有效评级：`COALESCE(pdf_rating_norm, em_rating_norm)`（代码里统一用 `core` 提供的函数）。
-- 索引：`ix_reports_stock_date (stock_code, report_date)`（股票页、窗口查询）；`ix_reports_broker_stock_date (broker_id, stock_code, report_date)`（同一券商上一篇）；`ix_reports_status (status, updated_at)`（流水线领取）；`ix_reports_sha (pdf_sha256)`（同 sha 不重复解析）。
+- 索引：`ix_reports_queued (status, queued_at)`（sweep）；`ix_reports_date (report_date, report_id)`（GET /reports 不带股票时）；`ix_reports_stages (status, index_status, changes_status, graph_status)`（sweep 下游阶段）；`ix_reports_stock_date (stock_code, report_date)`（股票页、窗口查询）；`ix_reports_broker_stock_date (broker_id, stock_code, report_date)`（同一券商上一篇）；`ix_reports_status (status, updated_at)`（流水线领取）；`ix_reports_sha (pdf_sha256)`（同 sha 不重复解析）。
 - 状态：`meta_only, pending, downloading, downloaded, parsing, parsed, extracting, extracted, download_failed, parse_failed, extract_failed`
 
 ```
@@ -159,8 +162,8 @@ pending ─► downloading ─► downloaded ─► parsing ─► parsed ─►
 downloading ─(失败)► download_failed ─(重试)► pending
 parsing ─(失败)► parse_failed ─(重试)► downloaded
 extracting ─(失败)► extract_failed ─(重试)► parsed
-extracted ─(重新抽取，admin)► parsed
 ```
+下游阶段（status = extracted 之后）：`index_status` pending → done | failed（index_report）；`changes_status`（changes_report，要求 index done）；`graph_status`（project_report，要求 changes done）。sweep 重投 pending / failed（stage_attempts < 3）且 updated_at 早于 30 分钟的。
 
 - 并发：每一步用条件更新领取，`UPDATE reports SET status = :next, updated_at = :now WHERE report_id = :id AND status = :expected`，`rowcount == 1` 才继续，否则跳过（别的 worker 已领走）。卡在 `downloading/parsing/extracting` 超过 30 分钟的由清扫任务回退到上一稳定状态。
 
@@ -286,7 +289,7 @@ extracted ─(重新抽取，admin)► parsed
 | verified | TINYINT(1) | 否 | 0 | | |
 | created_at | DATETIME(6) | 否 | | | |
 
-- 索引：`ix_mentions_report (report_id)`；`ix_mentions_linked (linked_code)`（反向：谁提到了我）。
+- 索引：`ix_mentions_report (report_id)`；`ix_mentions_linked (linked_code, stock_code)`（反向：谁提到了我）；`ix_mentions_pair (stock_code, linked_code, relation)`（图谱聚合、边证据）。
 
 ### argument_changes  <!-- planning/data-model.md#argument_changes -->
 - 类型：实体表（重算时先删该报告全部行再插入）　相关 story：US-07
@@ -299,6 +302,7 @@ extracted ─(重新抽取，admin)► parsed
 | change_key | VARCHAR(60) | 否 | | | `point_id`，或 dropped 时 `dropped:{prev_point_id}` |
 | point_id | VARCHAR(40) | 是 | | FK points ON DELETE CASCADE | dropped 时为空 |
 | prev_point_id | VARCHAR(40) | 是 | | FK points ON DELETE SET NULL | new 时为空 |
+| prev_kind / prev_text / prev_quote / prev_page | | 是 | | | 上一篇论点的快照（上一篇重新抽取、point 被删后仍能显示「上次原文」）；new 时为空 |
 | label | VARCHAR(14) | 否 | | CHECK in (new, same, strengthened, weakened, changed, dropped) | |
 | rerank_score | DECIMAL(20,6) | 是 | | | |
 | is_unique_view | TINYINT(1) | 否 | 0 | | spec §4.10 |
@@ -345,7 +349,7 @@ extracted ─(重新抽取，admin)► parsed
 | added_at | DATETIME(6) | 否 | | | |
 
 - 索引：`ix_wi_stock (stock_code)`（解析关注股集合 = `SELECT DISTINCT stock_code FROM watchlist_items`）。
-- 并发（60 只上限）：添加在一个事务里：先 `SELECT id FROM watchlists WHERE is_team = 1 FOR UPDATE`（全局互斥），再数 `COUNT(DISTINCT stock_code)`（加上新股票是否已在集合中），超限 409，否则插入。
+- 并发（60 只上限）：添加在一个事务里，**第一条语句**就是 `SELECT id FROM watchlists WHERE is_team = 1 FOR UPDATE`（全局互斥；默认 REPEATABLE READ 下如果先跑了普通 SELECT，快照会过期），然后 `SELECT COUNT(DISTINCT stock_code) FROM watchlist_items FOR SHARE`、所有权检查、超限 409，否则插入。
 
 ### briefs  <!-- planning/data-model.md#briefs -->
 - 类型：实体表　相关 story：US-09
@@ -354,9 +358,9 @@ extracted ─(重新抽取，admin)► parsed
 |---|---|---|---|---|---|
 | id | BIGINT UNSIGNED AI | 否 | | PK | |
 | user_id | BIGINT UNSIGNED | 否 | | FK users ON DELETE RESTRICT | 晨报对应的关注列表所有者（MySQL 不允许生成列的基列外键用 CASCADE；用户只停用不删除） |
-| status | VARCHAR(16) | 否 | 'drafting' | CHECK in (drafting, pending_review, published, rejected, failed) | |
+| status | VARCHAR(16) | 否 | 'drafting' | CHECK in (drafting, pending_review, published, rejected, failed, expired) | |
 | active_user | BIGINT UNSIGNED | 是 | | 生成列 `IF(status IN ('drafting','pending_review'), user_id, NULL)` STORED UNIQUE | 每个用户最多一份进行中的晨报 |
-| thread_id | VARCHAR(64) | 否 | | UNIQUE | LangGraph thread，`brief-{id}` |
+| thread_id | VARCHAR(64) | 否 | | UNIQUE | LangGraph thread，`brief-{uuid4 hex}`（插入时生成） |
 | window_start / window_end | DATETIME(6) | 否 | | CHECK window_end > window_start | |
 | events_json | JSON | 是 | | | 收集到的事件（代码生成） |
 | draft_md | MEDIUMTEXT | 是 | | | |
@@ -368,7 +372,7 @@ extracted ─(重新抽取，admin)► parsed
 | error | VARCHAR(1000) | 是 | | | |
 | created_at / updated_at | DATETIME(6) | 否 | | | |
 
-- 状态：`drafting → pending_review → published | rejected`；任意进行中状态出错 → `failed`。
+- 状态：`drafting → pending_review → published | rejected | expired`（20 小时未复核）；进行中出错或 drafting 超过 30 分钟 → `failed`。
 - 索引：`ix_briefs_user (user_id, created_at)`；`ix_briefs_status (status, created_at)`（团队已发布列表）。
 - 并发：复核用条件更新 `UPDATE briefs SET status = 'published' ... WHERE id = :id AND status = 'pending_review'`；rowcount 0 → 409 `BRIEF_NOT_PENDING`。
 
@@ -490,9 +494,9 @@ extracted ─(重新抽取，admin)► parsed
 
 | 场景 | 方案 |
 |---|---|
-| 研报流水线各阶段领取 | `reports.status` 条件更新，rowcount 判定；清扫任务回退卡住的状态 |
+| 研报流水线各阶段领取 | `reports.status` 条件更新，rowcount 判定；清扫任务回退卡住的状态；`queued_at` 去重，避免 sweep 每 10 分钟重复投递同一批积压 |
 | 元数据重复抓取 | `reports` 主键 upsert；`forecasts` 唯一键 upsert |
-| 一致预期重算 | 唯一键 upsert；同一股票的重算任务用 Redis 锁 `lock:analytics:{stock_code}`（60 秒） |
+| 一致预期重算 | 先删后插（一个事务）；Redis 锁 `core.cache.lock(f"analytics:{code}", 900)`；拿不到锁时设 `dirty:analytics:{code}`（SET 900 秒），持锁的任务结束前检查 dirty，有就再算一遍（不丢更新） |
 | 修正事件重算 | 唯一键 upsert |
 | 关注列表 60 只上限 | 团队列表行 `FOR UPDATE` 作全局互斥 |
 | 每用户一份进行中的晨报 | 生成列唯一键 `active_user`；冲突 → 409 `BRIEF_IN_PROGRESS` |

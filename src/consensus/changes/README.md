@@ -13,3 +13,10 @@
 6. 未 verified 的 point 不参与、不写行。r′ 不存在 → 全部 new，baseline = none。
 ## HTTP
 `GET /stocks/{code}/unique-views?days=90`：is_unique_view = 1 的论点，report_date 倒序。
+
+
+## 评审修订（2026-10-26，优先于本文前面的内容）
+- r′ 的条件改为 `status = extracted AND index_status = done`；没有 → baseline none。
+- 写行时把上一篇论点的 kind / text / quote / page 写进 prev_kind / prev_text / prev_quote / prev_page。
+- 完成后 changes_status = done；然后做「后继重算」（spec §4.10）；失败 → changes_status = failed、stage_attempts + 1。
+- 新报告的 changes 依赖自己 index done：index_status ≠ done 时直接返回（sweep 之后会再投）。

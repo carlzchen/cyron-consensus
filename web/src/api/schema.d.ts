@@ -13,6 +13,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /**
+         * @description Order: per-client-IP rate limit (20 attempts / 60 s, core.ratelimit) -> 429 RATE_LIMITED; unknown user -> 401;
+         *     locked (locked_until > now) -> 423; wrong password -> 401 (counts toward the 5-failure lock); correct password
+         *     but is_active = 0 -> 403 ACCOUNT_DISABLED; else 200.
+         */
         post: operations["login"];
         delete?: never;
         options?: never;
@@ -451,7 +456,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description scope=me -> caller's briefs (any status); scope=team -> published briefs of all users. */
+        /**
+         * @description scope=me -> caller's briefs (any status); scope=team -> published briefs of all users;
+         *     scope=review -> pending_review briefs the caller may review (own ones; pm/admin: everyone's).
+         */
         get: operations["listBriefs"];
         put?: never;
         /** @description Start a brief for the caller now (runs the LangGraph flow in a Celery task). Returns the drafting brief. */
@@ -469,7 +477,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Owner sees any status; others only published (else 404 BRIEF_NOT_FOUND). */
+        /** @description Owner and pm/admin see any status; other users only published (else 404 BRIEF_NOT_FOUND). */
         get: operations["getBrief"];
         put?: never;
         post?: never;
@@ -490,6 +498,7 @@ export interface paths {
         put?: never;
         /**
          * @description Resumes the interrupted LangGraph thread. Reviewer must be the owner or a pm (else 403 FORBIDDEN).
+         *     Numbers in final_md must be written with explicit signs for changes (+5.2% / -3.0%), like the draft.
          *     edit_approve requires final_md, which is number-checked against the brief's events (422
          *     BRIEF_NUMBER_MISMATCH, details.numbers lists the offending numbers). Not pending -> 409 BRIEF_NOT_PENDING.
          */
@@ -560,7 +569,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * @description Server-Sent Events (text/event-stream). Events, in order:
+         * @description Server-Sent Events (text/event-stream), sse-starlette EventSourceResponse(sep="\n"). Events, in order:
          *       `evidence` data=QAEvidence (citations numbered 1..n),
          *       `token`    data={"text": str} (many),
          *       `done`     data=QAResult,
@@ -682,6 +691,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description admin sees every job; other users only jobs they created (else 404 JOB_NOT_FOUND). */
         get: operations["getJob"];
         put?: never;
         post?: never;
@@ -733,7 +743,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * @description SSE (EventSource; token via ?access_token=). First event `progress` with the current DB state, then every
+         * @description Same visibility as getJob. Uses core.auth.current_user_sse (the only kind of route that accepts ?access_token=).
+         *     SSE (EventSource). Events are separated by a blank line using "\n" (sse-starlette sep="\n"). First event `progress` with the current DB state, then every
          *     Redis progress message as `progress` (data=JobProgress); `ping` comment every 15 s; stream ends after a
          *     progress event whose status is succeeded|failed|cancelled.
          */
@@ -784,7 +795,7 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /** @enum {string} */
-        ErrorCode: "VALIDATION_ERROR" | "UNAUTHORIZED" | "INVALID_CREDENTIALS" | "ACCOUNT_LOCKED" | "ACCOUNT_DISABLED" | "FORBIDDEN" | "NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "STOCK_NOT_FOUND" | "NOT_IN_UNIVERSE" | "WATCHLIST_NOT_FOUND" | "WATCHLIST_PARSE_LIMIT" | "REPORT_NOT_FOUND" | "PAGE_NOT_FOUND" | "PDF_NOT_AVAILABLE" | "BRIEF_NOT_FOUND" | "BRIEF_NOT_PENDING" | "BRIEF_IN_PROGRESS" | "BRIEF_NUMBER_MISMATCH" | "JOB_NOT_FOUND" | "JOB_NOT_RETRYABLE" | "JOB_NOT_CANCELLABLE" | "EVAL_RUN_NOT_FOUND" | "SIGNAL_RUN_NOT_FOUND" | "GRAPH_NODE_NOT_FOUND" | "INVALID_DATE_RANGE" | "LLM_UNAVAILABLE" | "LLM_SCHEMA_INVALID" | "MODEL_SERVER_UNAVAILABLE" | "DEPENDENCY_UNAVAILABLE" | "UPSTREAM_ERROR" | "CONFLICT" | "INTERNAL_ERROR";
+        ErrorCode: "VALIDATION_ERROR" | "UNAUTHORIZED" | "INVALID_CREDENTIALS" | "ACCOUNT_LOCKED" | "ACCOUNT_DISABLED" | "FORBIDDEN" | "NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "STOCK_NOT_FOUND" | "NOT_IN_UNIVERSE" | "WATCHLIST_NOT_FOUND" | "WATCHLIST_PARSE_LIMIT" | "REPORT_NOT_FOUND" | "PAGE_NOT_FOUND" | "PDF_NOT_AVAILABLE" | "BRIEF_NOT_FOUND" | "BRIEF_NOT_PENDING" | "BRIEF_IN_PROGRESS" | "BRIEF_NUMBER_MISMATCH" | "JOB_NOT_FOUND" | "JOB_NOT_RETRYABLE" | "JOB_NOT_CANCELLABLE" | "EVAL_RUN_NOT_FOUND" | "SIGNAL_RUN_NOT_FOUND" | "GRAPH_NODE_NOT_FOUND" | "INVALID_DATE_RANGE" | "LLM_UNAVAILABLE" | "LLM_SCHEMA_INVALID" | "MODEL_SERVER_UNAVAILABLE" | "DEPENDENCY_UNAVAILABLE" | "UPSTREAM_ERROR" | "CONFLICT" | "RATE_LIMITED" | "INTERNAL_ERROR";
         Error: {
             error: {
                 code: components["schemas"]["ErrorCode"];
@@ -812,8 +823,11 @@ export interface components {
         ReportStatus: "meta_only" | "pending" | "downloading" | "downloaded" | "parsing" | "parsed" | "extracting" | "extracted" | "download_failed" | "parse_failed" | "extract_failed";
         /** @description 5 strong_buy .. 1 strong_sell */
         RatingLevel: number;
-        /** @enum {string} */
-        BriefStatus: "drafting" | "pending_review" | "published" | "rejected" | "failed";
+        /**
+         * @description pending_review older than 20 h -> expired (frees the slot for the next brief)
+         * @enum {string}
+         */
+        BriefStatus: "drafting" | "pending_review" | "published" | "rejected" | "failed" | "expired";
         /** @enum {string} */
         JobStatus: "queued" | "running" | "succeeded" | "failed" | "cancelled";
         /** @enum {string} */
@@ -1131,6 +1145,12 @@ export interface components {
             parser: string | null;
             /** @description parsed page count if parsed */
             page_count: number | null;
+            /** @enum {string} */
+            index_status: "pending" | "done" | "failed";
+            /** @enum {string} */
+            changes_status: "pending" | "done" | "failed";
+            /** @enum {string} */
+            graph_status: "pending" | "done" | "failed";
             analysts: components["schemas"]["AnalystView"][];
             forecasts: components["schemas"]["Forecast"][];
             /** @description eps years where |pdf/em - 1| >= 1% */
@@ -1155,6 +1175,10 @@ export interface components {
         PipelineStatus: {
             /** @description status -> report count (all statuses present */
             counts: {
+                [key: string]: number;
+            };
+            /** @description for extracted reports, '<stage>_<state>' -> count, e.g. index_pending, changes_failed, graph_done (all 9 keys present) */
+            stages: {
                 [key: string]: number;
             };
             parse_set: components["schemas"]["StockCode"][];
@@ -1457,6 +1481,11 @@ export interface components {
             page: number;
             size: number;
         };
+        /**
+         * @description params allowed per kind (contracts/tasks.yaml job_kinds.*.params); unknown keys, a job_id key or wrong types
+         *     -> 422 VALIDATION_ERROR. ingest_backfill {start?: date, stock_codes?: [StockCode]}; ingest_incremental {days?: 1..60};
+         *     prices_sync {start?: date}; analytics_recompute {start?: date}; ingest_universe / pipeline_sweep / graph_rebuild {}.
+         */
         JobCreate: {
             kind: components["schemas"]["JobKind"];
             /** @default {} */
@@ -1603,6 +1632,15 @@ export interface operations {
             };
             /** @description ACCOUNT_LOCKED (5 consecutive failures -> 15 min) */
             423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description RATE_LIMITED */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2350,7 +2388,7 @@ export interface operations {
     listBriefs: {
         parameters: {
             query?: {
-                scope?: "me" | "team";
+                scope?: "me" | "team" | "review";
                 status?: components["schemas"]["BriefStatus"];
                 page?: components["parameters"]["page"];
                 size?: components["parameters"]["size"];

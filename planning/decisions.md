@@ -54,3 +54,25 @@
 - 方案：A 只用 PDF 里的 SAC 编号（只有解析过的报告才有）；B 用东财元数据 `author` 里的编号（所有报告都有），SAC 编号 PDF 抽到后回填
 - 决定：B（推送前修改 0001：analysts.em_author_id 唯一非空，sac_no 可空唯一；reports 增加 broker_rating_raw、target_price_source、page_count）
 - 理由：图谱和分析师统计覆盖全部报告，而不只是 60 只解析股票
+
+### X09 · 2026-10-26 · 远期 EPS 的混合年份
+- 问题：按 FY1 标签混合会在每年 5 月 1 日跳变约 3%（红队发现）
+- 决定：按日历年 (d.year, d.year+1) 混合；FY1 只用于显示和分组
+- 重新考虑：改用 TTM 口径时
+
+### X10 · 2026-10-26 · 测试容器共享
+- 问题：每个 worktree 的 pytest 各起 MySQL + Milvus（约 2.5 GB），并行门禁会撑爆 8 GB 的 Docker
+- 决定：`make test-infra` 起一套共享 MySQL（每会话独立库）和 Milvus（每测试独立集合后缀）；Redis / Mongo / MinIO / Neo4j 仍每会话私有（轻量，或无法按测试隔离）
+- 重新考虑：Docker 内存调大到 16 GB 以上时
+
+### X11 · 2026-10-26 · evals 的跨模块依赖
+- 方案：A 把检索和表格解析移入 core；B 允许 evals 唯一例外 import search.service.search 与 extract.tables.parse_forecast_tables，并放在 wave 2
+- 决定：B
+- 理由：两者是各自模块的核心业务逻辑，移入 core 会让规划者承担业务实现；evals 是测试工具，wave 2 时两者已合并
+- 重新考虑：出现第二个需要跨模块调用的地方时
+
+### X12 · 2026-10-26 · SSE 鉴权
+- 方案：A 60 秒一次性票据接口；B 只在 GET SSE 接口接受查询参数 token + nginx 日志去掉查询串
+- 决定：B
+- 理由：单团队本机部署；票据要多一个接口、一张表或 Redis 键和前端流程，收益小
+- 重新考虑：多团队或公网部署时
