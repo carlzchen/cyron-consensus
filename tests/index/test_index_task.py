@@ -1,7 +1,10 @@
 """consensus.index.index_report: Milvus chunks/points, status transitions and task chaining (module README)."""
 
 import json
+import os
 import time
+import uuid
+from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -22,8 +25,39 @@ from consensus.index.tasks import index_report
 pytestmark = pytest.mark.integration
 
 REPORT_ID = "AP202609101829204192"
+SECOND_REPORT_ID = "AP202609101829204193"
+FAIL_REPORT_ID = "AP202609101829204194"
+UNVERIFIED_REPORT_ID = "AP202609101829204195"
 STOCK_CODE = "000333"
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "parsed" / f"{REPORT_ID}.json"
+
+
+@pytest.fixture(scope="module")
+def milvus(_milvus_uri: str) -> Iterator[Any]:
+    """One collection pair for the whole module.
+
+    Creating BM25 + HNSW collections per test is the heaviest part of these integration tests and destabilises the
+    shared Milvus container when several worktrees run `make ci` at once. Tests use different report_ids instead.
+    """
+    from consensus.core import vector
+    from consensus.core.config import get_settings
+
+    old_uri = os.environ.get("CC_MILVUS_URI")
+    old_suffix = os.environ.get("CC_MILVUS_COLLECTION_SUFFIX")
+    os.environ["CC_MILVUS_URI"] = _milvus_uri
+    os.environ["CC_MILVUS_COLLECTION_SUFFIX"] = f"_{uuid.uuid4().hex[:8]}"
+    get_settings.cache_clear()
+    vector.ensure_collections()
+    try:
+        yield vector.get_client()
+    finally:
+        vector.drop_collections()
+        for key, old in (("CC_MILVUS_URI", old_uri), ("CC_MILVUS_COLLECTION_SUFFIX", old_suffix)):
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+        get_settings.cache_clear()
 
 
 def _parsed_doc() -> dict[str, Any]:
@@ -54,6 +88,7 @@ def _put_parsed_doc(mongo_db: Any, rid: str) -> None:
 def _seed(
     mongo_db: Any,
     *,
+    report_id: str = REPORT_ID,
     status: str = "extracted",
     verified: bool = True,
 ) -> str:
@@ -62,7 +97,7 @@ def _seed(
     rid = factories.report(
         stock_code=STOCK_CODE,
         broker_id=broker_id,
-        report_id=REPORT_ID,
+        report_id=report_id,
         report_date=date(2026, 9, 10),
         status=status,
     )
@@ -134,7 +169,7 @@ def test_index_report_writes_all_chunks_verified_points_and_enqueues_changes(
 def test_indexing_the_same_report_twice_does_not_duplicate_chunks(
     mysql: str, mongo_db: Any, milvus: Any, fake_queue: Any
 ) -> None:
-    rid = _seed(mongo_db)
+    rid = _seed(mongo_db, report_id=SECOND_REPORT_ID)
 
     index_report.run(rid)
     first_chunks = _count(milvus, vector.chunks_name(), rid)
@@ -150,7 +185,7 @@ def test_indexing_the_same_report_twice_does_not_duplicate_chunks(
 def test_milvus_failure_marks_failed_counts_attempt_and_reraises(
     mysql: str, mongo_db: Any, milvus: Any, fake_queue: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rid = _seed(mongo_db)
+    rid = _seed(mongo_db, report_id=FAIL_REPORT_ID)
 
     def boom(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("milvus insert failed")
@@ -186,7 +221,7 @@ def test_report_not_extracted_is_a_noop(mysql: str, fake_queue: Any) -> None:
 def test_without_verified_points_points_collection_is_not_written(
     mysql: str, mongo_db: Any, milvus: Any, fake_queue: Any
 ) -> None:
-    rid = _seed(mongo_db, verified=False)
+    rid = _seed(mongo_db, report_id=UNVERIFIED_REPORT_ID, verified=False)
 
     index_report.run(rid)
 
