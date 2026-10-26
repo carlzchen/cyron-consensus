@@ -1459,6 +1459,23 @@ tasks:
   - tests/index/
   - tests/ingest/
   - tests/pipeline/
+  - scripts/gen_env.py
+  - .env.example
+  - src/consensus/changes/
+  - src/consensus/accounts/router.py
+  - src/consensus/analytics/router.py
+  - src/consensus/extract/router.py
+  - src/consensus/graph/router.py
+  - src/consensus/ingest/
+  - src/consensus/ops/service.py
+  - src/consensus/core/api_models.py
+  - web/src/views/briefs/
+  - tests/changes/
+  - tests/accounts/
+  - tests/analytics/
+  - tests/extract/
+  - tests/graph/
+  - tests/ops/
   refs:
   - planning/constitution.md
   - planning/decisions.md
