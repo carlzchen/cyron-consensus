@@ -25,6 +25,10 @@ Public API (T07 calls exactly this)::
 * ``unit_raw`` — the unit token found in the document (``"百万元"`` /
   ``"万元"`` / ``"亿元"`` / ``"元"``) or ``None`` when no unit is stated.
 
+Units: an explicit 百万元 / 万元 / 亿元 / 元 is converted to 亿元 exactly
+(``元`` → ×1e-8).  Only a *missing* unit falls back to 百万元 and records a
+``unit_unknown`` issue.  EPS is always 元/股.
+
 Table selection follows README §1 priorities: (1) caption / first cell / title
 mentions 盈利预测 / 主要财务指标 / 财务摘要 / 关键财务, (2) mentions 利润表,
 (3) any other table with forecast year columns.  The highest priority level
@@ -65,8 +69,8 @@ _METRIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (EPS, re.compile(r"EPS|每股收益|摊薄每股收益|每股收益\(元\)", re.IGNORECASE)),
 )
 
-# Growth / margin rows must never be read as the metric itself.
-_EXCLUDE_TOKENS = ("增长率", "同比", "%", "+/-")
+# Growth / margin rows must never be read as the metric itself (营收增速 / 收入增速 …).
+_EXCLUDE_TOKENS = ("增长率", "增速", "同比", "%", "+/-")
 
 _YEAR_FULL = re.compile(r"^(20\d{2})([AE])?$")
 _YEAR_SHORT = re.compile(r"^(\d{2})([AE])$")
@@ -79,10 +83,13 @@ _UNIT_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("元", re.compile(r"元")),
 )
 _DECLARED_UNIT = re.compile(r"单位\s*[:：]?\s*(百万元|万元|亿元|元)")
+# Factors that turn a printed value into 亿元.  An explicit 元 is a real scale
+# (1 亿元 = 1e8 元); only a *missing* unit falls back to 百万元.
 _TO_YI = {
     "百万元": Decimal("0.01"),
     "万元": Decimal("0.0001"),
     "亿元": Decimal("1"),
+    "元": Decimal("1e-8"),
 }
 _NUMBER = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
 
@@ -182,13 +189,13 @@ def _parse_table(
         if metric is None or metric in results:
             continue
         # Row label first, then the table title/header cells, then an explicit
-        # "单位：X" declaration, then any unit word in the caption/footnote text.
-        unit = (
-            _detect_unit(name)
-            or _detect_unit(header_text)
-            or _declared_unit(context)
-            or _detect_unit(context)
-        )
+        # "单位：X" declaration.  A bare 元 elsewhere in the caption/footnote is
+        # ignored for revenue/net_profit: it usually belongs to another row
+        # (e.g. "摊薄每股收益（元）") and would scale the value by 1e-8 wrongly.
+        unit = _detect_unit(name) or _detect_unit(header_text) or _declared_unit(context)
+        if unit is None:
+            bare = _detect_unit(context)
+            unit = bare if bare != "元" else None
         factor, unit_raw, issue = _unit_for(metric, unit, block.page)
         forecasts: list[TableForecast] = []
         seen_years: set[int] = set()
@@ -215,10 +222,10 @@ def _unit_for(
         return Decimal(1), unit or "元", None
     if unit in _TO_YI:
         return _TO_YI[unit], unit, None
-    # "元" and "no unit" both fall back to 百万元 (the usual A-share layout)
-    # and are flagged so the fallback stays visible downstream.
+    # Only a *missing* unit falls back to 百万元 (the usual A-share layout); the
+    # assumption is flagged so the fallback stays visible downstream.
     detail = f"unit missing for {metric} on page {page}; assumed 百万元"
-    return _TO_YI["百万元"], unit, (f"forecast.{metric}", "unit_unknown", detail)
+    return _TO_YI["百万元"], None, (f"forecast.{metric}", "unit_unknown", detail)
 
 
 def _table_grid(html: str) -> list[list[str]]:

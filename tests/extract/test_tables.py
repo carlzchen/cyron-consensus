@@ -260,6 +260,25 @@ def test_edge_growth_rows_are_excluded() -> None:
     assert len(result.forecasts) == 6
 
 
+def test_edge_speed_rows_are_excluded() -> None:
+    """营收增速 / 净利润增速 rows must not be read as the metric itself."""
+    html = _table(
+        [
+            ["", "2026E", "2027E"],
+            ["营业收入(百万元)", "489,077", "524,561"],
+            ["营收增速", "6.7", "7.3"],
+            ["营业收入增速(%)", "6.7", "7.3"],
+            ["归母净利润(百万元)", "47,023", "51,139"],
+            ["归母净利润增速", "7.0", "8.8"],
+        ]
+    )
+    result = parse_forecast_tables(_doc(_table_block(html, text="盈利预测和财务指标")), date(2026, 9, 10))
+
+    assert _values(result, "revenue") == {2026: Decimal("4890.77"), 2027: Decimal("5245.61")}
+    assert _values(result, "net_profit") == {2026: Decimal("470.23"), 2027: Decimal("511.39")}
+    assert len(result.forecasts) == 4
+
+
 def test_edge_unit_wanyuan() -> None:
     html = _table([["", "2026E"], ["营业收入(万元)", "48,907,700"]])
     result = parse_forecast_tables(_doc(_table_block(html)), date(2026, 9, 10))
@@ -276,6 +295,23 @@ def test_edge_unit_yiyuan() -> None:
     assert {f.unit_raw for f in result.forecasts} == {"亿元"}
 
 
+def test_edge_unit_yuan_on_revenue_is_converted_from_yuan() -> None:
+    """An explicit 元 on revenue/net_profit is ×1e-8 (not the 百万元 fallback)."""
+    html = _table(
+        [
+            ["", "2026E"],
+            ["营业收入（元）", "48,907,700"],
+            ["归母净利润（元）", "4,702,300"],
+        ]
+    )
+    result = parse_forecast_tables(_doc(_table_block(html, text="盈利预测和财务指标")), date(2026, 9, 10))
+
+    assert _values(result, "revenue") == {2026: Decimal("0.489077")}
+    assert _values(result, "net_profit") == {2026: Decimal("0.047023")}
+    assert {f.unit_raw for f in result.forecasts} == {"元"}
+    assert not any(issue == "unit_unknown" for _, issue, _ in result.issues)
+
+
 def test_edge_missing_unit_defaults_to_baiwan_with_issue() -> None:
     html = _table(
         [
@@ -285,7 +321,9 @@ def test_edge_missing_unit_defaults_to_baiwan_with_issue() -> None:
             ["每股收益", "6.18"],
         ]
     )
-    result = parse_forecast_tables(_doc(_table_block(html, text="盈利预测和财务指标")), date(2026, 9, 10))
+    # The EPS row mentions 元; that bare 元 must not turn revenue into ×1e-8.
+    block = _table_block(html, text="盈利预测和财务指标\n每股收益（元） 6.18")
+    result = parse_forecast_tables(_doc(block), date(2026, 9, 10))
 
     assert _values(result, "revenue") == {2026: Decimal("4890.77")}
     assert _values(result, "net_profit") == {2026: Decimal("470.23")}
