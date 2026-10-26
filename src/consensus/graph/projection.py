@@ -5,8 +5,9 @@ constants; values are always passed as query parameters (never interpolated into
 
 Entry points:
 - ``project_report(report_id)``: incremental projection of one report (idempotent).
-- ``rebuild(job_id=None)``: wipe the graph, recreate constraints, then replay every extracted report in report_date
-  order and rebuild the aggregate edges from MySQL.
+- ``rebuild(job_id=None)``: wipe the graph, recreate constraints, then replay every report that project_report accepts
+  (extracted + changes done) in report_date order, rebuild the aggregate edges from MySQL and mark those reports
+  ``graph_status = 'done'``.
 """
 
 from __future__ import annotations
@@ -128,9 +129,14 @@ _ALL_IN_THEME_SQL = text(
     """
 )
 
-_EXTRACTED_IDS_SQL = text(
-    "SELECT report_id FROM reports WHERE status = 'extracted' ORDER BY report_date, report_id"
+_REPLAY_IDS_SQL = text(
+    "SELECT report_id FROM reports WHERE status = 'extracted' AND changes_status = 'done' "
+    "ORDER BY report_date, report_id"
 )
+
+_MARK_GRAPH_DONE_SQL = text(
+    "UPDATE reports SET graph_status = 'done', updated_at = :now WHERE report_id IN :ids"
+).bindparams(bindparam("ids", expanding=True))
 
 # ------------------------------------------------------------------ Cypher (parameterised only)
 _OLD_MENTION_CODES = """
@@ -141,6 +147,18 @@ RETURN c.code AS code
 _DELETE_MENTIONS = """
 MATCH (r:Report {report_id: $report_id})-[m:MENTIONS]->()
 DELETE m
+"""
+
+_DELETE_BY = """
+MATCH (r:Report {report_id: $report_id})-[b:BY]->()
+DELETE b
+"""
+
+_CLEAR_GRAPH = """
+MATCH (n)
+WITH n LIMIT 10000
+DETACH DELETE n
+RETURN count(*) AS deleted
 """
 
 _WRITE_REPORTS = """
@@ -327,11 +345,16 @@ def _write_facts(
     tx: ManagedTransaction,
     facts: dict[str, list[dict[str, Any]]],
     *,
-    delete_mentions_for: str | None = None,
+    reset_edges_for: str | None = None,
 ) -> None:
-    """MERGE nodes and direct edges (COVERS / BY / WORKS_AT / MENTIONS)."""
-    if delete_mentions_for is not None:
-        tx.run(_DELETE_MENTIONS, report_id=delete_mentions_for)
+    """MERGE nodes and direct edges (COVERS / BY / WORKS_AT / MENTIONS).
+
+    Incremental projection passes ``reset_edges_for``: the report's previous MENTIONS and BY edges are deleted first,
+    so re-extraction that drops a mention or changes the analyst list leaves no stale edges.
+    """
+    if reset_edges_for is not None:
+        tx.run(_DELETE_MENTIONS, report_id=reset_edges_for)
+        tx.run(_DELETE_BY, report_id=reset_edges_for)
     reports = _report_rows(facts)
     if reports:
         tx.run(_WRITE_REPORTS, rows=reports)
@@ -428,7 +451,7 @@ def project_report(report_id: str) -> bool:
         pair_params = [{"stock_code": a, "linked_code": b} for a, b in pairs]
 
         def _write(tx: ManagedTransaction) -> None:
-            _write_facts(tx, facts, delete_mentions_for=report_id)
+            _write_facts(tx, facts, reset_edges_for=report_id)
             _write_aggregates(
                 tx, pairs=pair_params, relates=relates, companies=companies, in_themes=in_themes
             )
@@ -447,23 +470,38 @@ def project_report(report_id: str) -> bool:
 
 
 # ------------------------------------------------------------------ full rebuild
-def _extracted_report_ids() -> list[str]:
+def _replay_report_ids() -> list[str]:
     with session_scope() as session:
-        return [str(row) for row in session.execute(_EXTRACTED_IDS_SQL).scalars().all()]
+        return [str(row) for row in session.execute(_REPLAY_IDS_SQL).scalars().all()]
+
+
+def _mark_many_done(report_ids: Sequence[str]) -> None:
+    if not report_ids:
+        return
+    with session_scope() as session:
+        session.execute(_MARK_GRAPH_DONE_SQL, {"now": utcnow(), "ids": list(report_ids)})
+
+
+def _clear_graph(session: Any) -> None:
+    """Delete the whole graph in bounded batches so a large graph does not sit in one huge transaction."""
+    while session.run(_CLEAR_GRAPH).single()["deleted"]:
+        pass
 
 
 def rebuild(job_id: int | None = None) -> dict[str, Any]:
-    """Wipe the graph and replay every extracted report in report_date order, then rebuild aggregates.
+    """Wipe the graph and replay every report that project_report would accept, then rebuild aggregates.
 
-    Writes happen in batches of ``BATCH_SIZE`` reports via UNWIND. Aggregated RELATES / IN_THEME edges are computed
-    once from MySQL, which makes the result identical to projecting the same reports one by one.
+    The replay set is the same ``status = 'extracted' AND changes_status = 'done'`` predicate as
+    :func:`project_report`, so a rebuild equals projecting those reports one by one. Writes happen in batches of
+    ``BATCH_SIZE`` reports via UNWIND; aggregated RELATES / IN_THEME edges are computed once from MySQL. Every
+    replayed report gets ``graph_status = 'done'``.
     """
     driver: Driver = graphdb.get_driver()
     with driver.session() as neo:
-        neo.run("MATCH (n) DETACH DELETE n").consume()
+        _clear_graph(neo)
     graphdb.ensure_constraints()
 
-    report_ids = _extracted_report_ids()
+    report_ids = _replay_report_ids()
     total = len(report_ids)
     for offset in range(0, total, BATCH_SIZE):
         batch = report_ids[offset : offset + BATCH_SIZE]
@@ -494,4 +532,6 @@ def rebuild(job_id: int | None = None) -> dict[str, Any]:
 
     if job_id is not None:
         jobs.set_progress(job_id, 95, "aggregated")
+    for offset in range(0, total, BATCH_SIZE):
+        _mark_many_done(report_ids[offset : offset + BATCH_SIZE])
     return {"reports": total, "relates": len(relates), "in_themes": len(in_themes)}

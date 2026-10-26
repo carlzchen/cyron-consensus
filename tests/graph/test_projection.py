@@ -199,6 +199,13 @@ def test_ac3_rebuild_matches_incremental_projection(
     assert projection.project_report(r2) is True
     before = _snapshot(neo4j)
 
+    # stale stage markers must be repaired by the rebuild itself
+    with session_scope() as session:
+        session.execute(
+            text("UPDATE reports SET graph_status = 'pending' WHERE report_id IN (:a, :b)"),
+            {"a": r1, "b": r2},
+        )
+
     job_id = jobs.create("graph_rebuild", {})
     result = graph_tasks.rebuild.run(job_id)
 
@@ -208,11 +215,48 @@ def test_ac3_rebuild_matches_incremental_projection(
     assert job["status"] == "succeeded"
     assert job["progress"] == 100
     assert _snapshot(neo4j) == before
+    assert _report_row(r1)["graph_status"] == "done"
+    assert _report_row(r2)["graph_status"] == "done"
 
     # and the rebuilt aggregate edges are correct
     assert _relates(neo4j)["evidence_count"] == 2
     assert _relates(neo4j, target="300059", relation="peer")["evidence_count"] == 1
     assert _relates(neo4j, target="300059", relation="competitor")["evidence_count"] == 1
+
+
+# ------------------------------------------------------------------ rebuild selection
+def test_rebuild_only_projects_reports_with_done_changes(
+    mysql: str, neo4j: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(jobs.progress, "report", lambda *args, **kwargs: None)
+    factories.stock("000333", "美的集团")
+    factories.stock("300750", "宁德时代")
+    broker_id = factories.broker("国信证券")
+    done_id = factories.report(
+        "000333",
+        broker_id,
+        report_date=date(2026, 9, 1),
+        status="extracted",
+        changes_status="done",
+        graph_status="failed",
+    )
+    pending_id = factories.report(
+        "000333",
+        broker_id,
+        report_date=date(2026, 9, 2),
+        status="extracted",
+        changes_status="pending",
+    )
+    factories.mention(done_id, "宁德时代", "300750", relation="supplier")
+
+    job_id = jobs.create("graph_rebuild", {})
+    result = graph_tasks.rebuild.run(job_id)
+
+    assert result == {"reports": 1, "relates": 1, "in_themes": 0}
+    assert _count(neo4j, "MATCH (r:Report {report_id: $r}) RETURN count(r)", r=done_id) == 1
+    assert _count(neo4j, "MATCH (r:Report {report_id: $r}) RETURN count(r)", r=pending_id) == 0
+    assert _report_row(done_id)["graph_status"] == "done"
+    assert _report_row(pending_id)["graph_status"] == "pending"
 
 
 # ------------------------------------------------------------------ AC4
@@ -255,6 +299,55 @@ def _analyst_nodes(driver: Any) -> list[dict[str, Any]]:
         return session.run(
             "MATCH (a:Analyst) RETURN a.em_author_id AS em_author_id, a.sac_no AS sac_no, a.name AS name"
         ).data()
+
+
+def test_reprojection_replaces_analyst_edges(mysql: str, neo4j: Any) -> None:
+    factories.stock("000333", "美的集团")
+    b1 = factories.broker("国信证券")
+    b2 = factories.broker("中信证券")
+    a1 = factories.analyst(b1, name="甲", em_author_id="11000000001")
+    a2 = factories.analyst(b2, name="乙", em_author_id="11000000002")
+    report_id = factories.report(
+        "000333", b1, report_date=date(2026, 9, 1), status="extracted", changes_status="done"
+    )
+    _analyst_on_report(report_id, a1)
+
+    assert _project(report_id) is True
+    assert (
+        _count(
+            neo4j,
+            "MATCH (:Report {report_id: $r})-[:BY]->(:Analyst {em_author_id: $em}) RETURN count(*)",
+            r=report_id,
+            em="11000000001",
+        )
+        == 1
+    )
+
+    # re-extraction discovers a different analyst list: the old BY edge must not survive
+    with session_scope() as session:
+        session.execute(text("DELETE FROM report_analysts WHERE report_id = :r"), {"r": report_id})
+    _analyst_on_report(report_id, a2)
+
+    assert _project(report_id) is True
+    assert (
+        _count(
+            neo4j,
+            "MATCH (:Report {report_id: $r})-[:BY]->(:Analyst {em_author_id: $em}) RETURN count(*)",
+            r=report_id,
+            em="11000000001",
+        )
+        == 0
+    )
+    assert (
+        _count(
+            neo4j,
+            "MATCH (:Report {report_id: $r})-[:BY]->(:Analyst {em_author_id: $em}) RETURN count(*)",
+            r=report_id,
+            em="11000000002",
+        )
+        == 1
+    )
+    assert _count(neo4j, "MATCH (:Report {report_id: $r})-[:BY]->() RETURN count(*)", r=report_id) == 1
 
 
 # ------------------------------------------------------------------ AC5
