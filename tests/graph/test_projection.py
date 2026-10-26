@@ -175,7 +175,12 @@ def test_ac2_projection_is_idempotent(mysql: str, neo4j: Any) -> None:
 
 
 # ------------------------------------------------------------------ AC3
-def test_ac3_rebuild_matches_incremental_projection(mysql: str, neo4j: Any, redis: Any) -> None:
+def test_ac3_rebuild_matches_incremental_projection(
+    mysql: str, neo4j: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # job progress only goes to Redis pub/sub, which is irrelevant here; keep the test on MySQL + Neo4j
+    monkeypatch.setattr(jobs.progress, "report", lambda *args, **kwargs: None)
+
     r1, r2, *_ = _seed_supplier_reports()
     factories.stock("300059", "东方财富")
     factories.mention(r1, "东方财富", "300059", relation="peer")
