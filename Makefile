@@ -77,10 +77,13 @@ test-infra:
 	  --innodb-buffer-pool-size=256M --max-connections=300 >/dev/null || docker start cc-test-mysql >/dev/null
 	docker run -d --name cc-test-milvus -p 127.0.0.1:39530:19530 -e ETCD_USE_EMBED=true -e COMMON_STORAGETYPE=local \
 	  milvusdb/milvus:v2.5.14 milvus run standalone >/dev/null || docker start cc-test-milvus >/dev/null
-	@echo "export CC_TEST_MYSQL_URL=mysql+pymysql://root:test@127.0.0.1:33306/ CC_TEST_MILVUS_URI=http://127.0.0.1:39530"
+	docker run -d --name cc-test-mongo -p 127.0.0.1:37017:27017 mongo:7 --wiredTigerCacheSizeGB 0.5 >/dev/null || docker start cc-test-mongo >/dev/null
+	docker run -d --name cc-test-minio -p 127.0.0.1:39000:9000 -e MINIO_ROOT_USER=testkey -e MINIO_ROOT_PASSWORD=testsecret123 \
+	  pgsty/minio:latest server /data >/dev/null || docker start cc-test-minio >/dev/null
+	@echo "export CC_TEST_MYSQL_URL=mysql+pymysql://root:test@127.0.0.1:33306/ CC_TEST_MILVUS_URI=http://127.0.0.1:39530 CC_TEST_MONGO_URL=mongodb://127.0.0.1:37017 CC_TEST_MINIO_ENDPOINT=127.0.0.1:39000 CC_TEST_MINIO_ACCESS_KEY=testkey CC_TEST_MINIO_SECRET_KEY=testsecret123"
 
 test-infra-down:
-	-docker rm -f cc-test-mysql cc-test-milvus
+	-docker rm -f cc-test-mysql cc-test-milvus cc-test-mongo cc-test-minio
 
 # Prompts for the password in your terminal.
 create-admin:
