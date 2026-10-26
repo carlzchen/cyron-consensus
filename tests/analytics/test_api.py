@@ -351,6 +351,74 @@ def test_first_movers_episode(mysql, api_client, make_user, auth_headers):
     assert episode["event_date"] == days[9].isoformat()
 
 
+@time_machine.travel("2026-10-26 10:00:00+08:00", tick=False)
+def test_first_movers_down_direction_picks_same_direction_broker(mysql, api_client, make_user, auth_headers):
+    """A down episode only considers brokers that revised down (an up revision is ignored)."""
+    factories.stock("000333")
+    days = _weekdays(date(2026, 9, 1), 11)
+    for d in days:
+        factories.price("000300", d, "1", kind="index")
+    factories.snapshot("000333", days[0], "6.3", fiscal_year=2026)
+    factories.snapshot("000333", days[10], "6.0", fiscal_year=2026)
+
+    down_broker = factories.broker("国信证券")
+    up_broker = factories.broker("中信证券")
+    down_report = factories.report(
+        "000333", down_broker, report_id="AP000000000000000401", report_date=days[9]
+    )
+    up_report = factories.report("000333", up_broker, report_id="AP000000000000000402", report_date=days[9])
+    factories.revision(
+        down_report,
+        kind="eps_revision",
+        direction="down",
+        fiscal_year=2026,
+        old="6.3",
+        new="6.0",
+        change_pct="-0.047619",
+        event_date=days[9],
+    )
+    factories.revision(
+        up_report,
+        kind="eps_revision",
+        direction="up",
+        fiscal_year=2026,
+        old="6.0",
+        new="6.1",
+        change_pct="0.016667",
+        event_date=days[9],
+    )
+
+    user = make_user()
+    body = api_client.get(
+        "/api/v1/stocks/000333/first-movers",
+        params={"date_from": days[0].isoformat(), "date_to": days[10].isoformat()},
+        headers=auth_headers(user),
+    ).json()
+    assert len(body) == 1
+    assert body[0]["direction"] == "down"
+    assert body[0]["broker_id"] == down_broker
+    assert Decimal(body[0]["consensus_change_pct"]) == Decimal("-0.047619")
+
+
+@time_machine.travel("2026-10-26 10:00:00+08:00", tick=False)
+def test_first_movers_requires_more_than_three_percent(mysql, api_client, make_user, auth_headers):
+    """Exactly 3% is not an episode (|change| > 3% is strict)."""
+    factories.stock("000333")
+    days = _weekdays(date(2026, 9, 1), 11)
+    for d in days:
+        factories.price("000300", d, "1", kind="index")
+    factories.snapshot("000333", days[0], "6.0", fiscal_year=2026)
+    factories.snapshot("000333", days[10], "6.18", fiscal_year=2026)
+    user = make_user()
+
+    body = api_client.get(
+        "/api/v1/stocks/000333/first-movers",
+        params={"date_from": days[0].isoformat(), "date_to": days[10].isoformat()},
+        headers=auth_headers(user),
+    ).json()
+    assert body == []
+
+
 def test_history_invalid_date_range(mysql, api_client, make_user, auth_headers):
     factories.stock("000333")
     user = make_user()
