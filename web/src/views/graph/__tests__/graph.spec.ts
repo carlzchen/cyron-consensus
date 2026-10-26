@@ -224,6 +224,30 @@ describe('graph view', () => {
     expect(wrapper.text()).toContain('宁德时代')
   })
 
+  it('passes the selected relation to getRelatedCompanies', async () => {
+    mocks.apiGet.mockResolvedValueOnce(subgraph)
+    const wrapper = mountView()
+    await flushPromises()
+
+    await clickTab(wrapper, '相关公司')
+    await flushPromises()
+
+    const customer = wrapper.find('input[type="radio"][value="customer"]')
+    expect(customer.exists()).toBe(true)
+    await customer.setValue()
+
+    mocks.apiGet.mockResolvedValueOnce([])
+    const button = wrapper.findAll('button').find((item) => item.text().trim() === '查询')
+    expect(button).toBeTruthy()
+    await button!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.apiGet).toHaveBeenLastCalledWith('/graph/companies/000333/related', {
+      relation: 'customer',
+      min_evidence: 1,
+    })
+  })
+
   it('shows 3 跳内无关系 when the path search returns no nodes', async () => {
     mocks.apiGet.mockResolvedValueOnce(subgraph)
     const wrapper = mountView()
