@@ -76,3 +76,8 @@
 - 决定：B
 - 理由：单团队本机部署；票据要多一个接口、一张表或 Redis 键和前端流程，收益小
 - 重新考虑：多团队或公网部署时
+
+### X13 · 2026-10-26 · wave 1 并行度
+- 机器：M1 Pro 16 GB，Docker 8 GB；共享 MySQL + Milvus 约 2 GB 常驻
+- 决定：`--parallel 12 --gate-parallel 3`（worker 自己跑测试时也会起 Redis / Mongo / MinIO 小容器，20 个并行有 OOM 风险）
+- 重新考虑：wave 1 期间 `docker stats` 显示余量充足时，wave 2/3 提高到 20
