@@ -214,7 +214,7 @@ def test_download_report_concurrent_calls_download_once(mysql, minio, fake_queue
 
 
 @pytest.mark.parametrize("case", ["not_pdf", "too_large", "http_404"])
-def test_download_report_validation_failures(mysql, minio, fake_queue, case):
+def test_download_report_validation_failures(mysql, minio, fake_queue, case, monkeypatch):
     """Edge: non-PDF / >50 MB / HTTP 404 -> download_failed, attempts + 1, nothing enqueued."""
     _stock()
     rid = {
@@ -227,7 +227,9 @@ def test_download_report_validation_failures(mysql, minio, fake_queue, case):
     if case == "not_pdf":
         response = httpx.Response(200, content=b"<html>not a pdf</html>")
     elif case == "too_large":
-        response = httpx.Response(200, content=b"%PDF" + b"0" * (service.MAX_PDF_BYTES + 1))
+        # keep the test payload small while still exercising the "> MAX_PDF_BYTES" branch
+        monkeypatch.setattr(service, "MAX_PDF_BYTES", 1024)
+        response = httpx.Response(200, content=b"%PDF" + b"0" * 1025)
     else:
         response = httpx.Response(404)
 
@@ -241,6 +243,10 @@ def test_download_report_validation_failures(mysql, minio, fake_queue, case):
     assert row["last_error"]
     assert not storage.exists(storage.report_key("000333", rid))
     assert fake_queue.of("consensus.pipeline.parse_report") == []
+
+
+def test_download_pdf_limit_is_50mb():
+    assert service.MAX_PDF_BYTES == 50 * 1024 * 1024
 
 
 def test_download_report_redirect_is_failure_without_following(mysql, minio):
@@ -309,7 +315,7 @@ def test_parse_report_model_unavailable_returns_to_downloaded(mysql, mongo_db, m
     assert mongo_db["parsed_docs"].find_one({"_id": rid}) is None
 
 
-def test_parse_report_upstream_error_counts_failure(mysql, mongo_db, minio, fake_models, fake_queue):
+def test_parse_report_upstream_error_counts_failure(mysql, minio, fake_models, fake_queue):
     """Edge: UPSTREAM_ERROR (413/422/502) is a real failure for this input -> parse_failed, attempts + 1."""
     _stock()
     rid = "AP202610010000000100"
@@ -333,7 +339,7 @@ def test_parse_report_upstream_error_counts_failure(mysql, mongo_db, minio, fake
     assert fake_queue.of("consensus.extract.extract_report") == []
 
 
-def test_parse_report_unexpected_error_counts_failure(mysql, mongo_db, minio, fake_models):
+def test_parse_report_unexpected_error_counts_failure(mysql, minio, fake_models):
     _stock()
     rid = "AP202610010000000101"
     key = storage.report_key("000333", rid)
@@ -423,7 +429,7 @@ def test_download_report_invalid_or_missing_id_is_noop(mysql):
     assert service.download_report("AP202610010000000130") == "skipped"
 
 
-def test_parse_report_missing_pdf_marks_failed(mysql, mongo_db, minio, fake_models):
+def test_parse_report_missing_pdf_marks_failed(mysql, minio, fake_models):
     _stock()
     rid = "AP202610010000000140"
     factories.report(
@@ -451,10 +457,23 @@ def test_download_report_http_500_is_failure(mysql, minio):
     assert _row(rid)["attempts"] == 1
 
 
-def test_download_report_rate_limit_uses_redis(mysql, minio, redis, monkeypatch):
+def test_download_report_rate_limit_uses_redis(mysql, minio, monkeypatch):
     """pdf_min_interval_s > 0 waits between downloads using pipeline:last_pdf."""
+
+    class FakeRedis:
+        def __init__(self) -> None:
+            self.values: dict[str, str] = {}
+
+        def get(self, key: str) -> str | None:
+            return self.values.get(key)
+
+        def set(self, key: str, value: str) -> None:
+            self.values[key] = value
+
     from consensus.core.config import get_settings
 
+    fake = FakeRedis()
+    monkeypatch.setattr(service.cache, "get_redis", lambda: fake)
     with monkeypatch.context() as m:
         m.setenv("CC_PDF_MIN_INTERVAL_S", "0.2")
         get_settings.cache_clear()
@@ -468,7 +487,7 @@ def test_download_report_rate_limit_uses_redis(mysql, minio, redis, monkeypatch)
                 return_value=httpx.Response(200, content=PDF)
             )
             assert service.download_report(first) == "downloaded"
-            assert redis.get("pipeline:last_pdf") is not None
+            assert fake.values.get("pipeline:last_pdf") is not None
             assert service.download_report(second) == "downloaded"
     get_settings.cache_clear()
 
