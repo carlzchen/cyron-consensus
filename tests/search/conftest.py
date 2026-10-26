@@ -1,0 +1,68 @@
+"""Shared helpers for the search module tests (Milvus chunks + MySQL metadata)."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+import pytest
+
+
+@pytest.fixture
+def seed_chunks(milvus: Any) -> Any:
+    """Insert chunk rows into the per-test Milvus collection; dense/sparse come from FakeModelClient."""
+    from consensus.core import models, vector
+
+    def _seed(items: list[dict[str, Any]]) -> None:
+        fake = models.get_model_client()
+        embeddings = fake.embed([str(item["text"]) for item in items])
+        rows: list[dict[str, Any]] = []
+        for n, (item, embedding) in enumerate(zip(items, embeddings, strict=True)):
+            report_id = str(item["report_id"])
+            page = int(item.get("page_start", 1))
+            rows.append(
+                {
+                    "chunk_id": str(item.get("chunk_id", f"{report_id}:{n}")),
+                    "text": str(item["text"]),
+                    "dense": embedding.dense,
+                    "sparse": embedding.sparse,
+                    "report_id": report_id,
+                    "stock_code": str(item["stock_code"]),
+                    "broker_id": int(item["broker_id"]),
+                    "report_date": int(item.get("report_date", 20260910)),
+                    "page_start": page,
+                    "page_end": int(item.get("page_end", page)),
+                    "block_type": str(item.get("block_type", "paragraph")),
+                }
+            )
+        client = vector.get_client()
+        client.insert(vector.chunks_name(), rows)
+        client.flush(vector.chunks_name())
+
+    return _seed
+
+
+@pytest.fixture
+def seed_report(mysql: str) -> Any:
+    """Create broker + report rows and return (report_id, broker_id, broker_name)."""
+    from consensus.core.testing import factories
+
+    def _seed(
+        *,
+        stock_code: str = "000333",
+        broker_name: str = "国信证券",
+        title: str = "测试报告",
+        report_date: date = date(2026, 9, 10),
+    ) -> tuple[str, int, str]:
+        broker_id = factories.broker(broker_name)
+        factories.stock(code=stock_code)
+        report_id = factories.report(
+            stock_code=stock_code,
+            broker_id=broker_id,
+            report_date=report_date,
+            title=title,
+            status="extracted",
+        )
+        return report_id, broker_id, broker_name
+
+    return _seed
