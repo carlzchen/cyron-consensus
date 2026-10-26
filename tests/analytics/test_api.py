@@ -103,6 +103,26 @@ def test_consensus_prefers_pdf_forecast(mysql, redis, api_client, make_user, aut
 
 
 @time_machine.travel("2026-10-26 10:00:00+08:00", tick=False)
+def test_consensus_broker_window_boundary_and_same_day_latest(
+    mysql, redis, api_client, make_user, auth_headers
+):
+    """Report exactly 90 days back is excluded; same broker + same day keeps the larger report_id."""
+    factories.stock("000333")
+    outside = factories.broker("边界外证券")
+    factories.report("000333", outside, report_id="AP000000000000000301", report_date=date(2026, 7, 28))
+    inside = factories.broker("边界内证券")
+    factories.report("000333", inside, report_id="AP000000000000000302", report_date=date(2026, 7, 29))
+    same_day = factories.broker("同日证券")
+    factories.report("000333", same_day, report_id="AP000000000000000303", report_date=date(2026, 10, 16))
+    factories.report("000333", same_day, report_id="AP000000000000000304", report_date=date(2026, 10, 16))
+    user = make_user()
+
+    body = api_client.get("/api/v1/stocks/000333/consensus", headers=auth_headers(user)).json()
+    assert [b["broker_name"] for b in body["brokers"]] == ["同日证券", "边界内证券"]
+    assert body["brokers"][0]["report_id"] == "AP000000000000000304"
+
+
+@time_machine.travel("2026-10-26 10:00:00+08:00", tick=False)
 def test_consensus_second_request_is_cached(mysql, redis, api_client, make_user, auth_headers, monkeypatch):
     """AC2: the second request is served from Redis (the DB loader runs once)."""
     from consensus.analytics import queries
