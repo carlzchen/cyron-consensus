@@ -161,4 +161,5 @@ def test_langgraph_redis_checkpoint_survives_restart(redis):
         out = g.compile(checkpointer=cp).invoke({"draft": "", "decision": ""}, cfg)
         assert "__interrupt__" in out
     with RedisSaver.from_conn_string(_redis_url) as cp2:
+        cp2.setup()  # every new saver instance must call setup() (it creates the key registry; idempotent)
         assert g.compile(checkpointer=cp2).invoke(Command(resume="approve"), cfg)["decision"] == "approve"
