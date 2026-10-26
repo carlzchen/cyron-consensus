@@ -15,8 +15,8 @@ tests). Seed helpers: consensus.core.testing.factories.
 Shared containers (saves Docker memory when several worktrees test at once; `make test-infra` starts them and prints
 the variables): CC_TEST_MYSQL_URL (each pytest session creates and migrates its own database t_<random>),
 CC_TEST_MILVUS_URI, CC_TEST_MONGO_URL, CC_TEST_MINIO_ENDPOINT / _ACCESS_KEY / _SECRET_KEY (isolation is already per
-test: random collection suffix / database / bucket prefix). Redis and Neo4j stay private per session (tests flush or
-wipe them). Without the variables, private containers are started.
+test: random collection suffix / database / bucket prefix). CC_TEST_NEO4J_URI / _PASSWORD (tests
+serialized across processes by a file lock). Redis stays private per session (tests flush it; it is tiny). Without the variables, private containers are started.
 """
 
 from __future__ import annotations
@@ -298,22 +298,37 @@ def milvus(_milvus_uri: str) -> Iterator[Any]:
 def _neo4j_conf() -> Iterator[dict[str, str]]:
     from testcontainers.neo4j import Neo4jContainer
 
+    if os.environ.get("CC_TEST_NEO4J_URI"):  # shared server; the `neo4j` fixture serializes tests with a file lock
+        yield {"uri": os.environ["CC_TEST_NEO4J_URI"], "password": os.environ.get("CC_TEST_NEO4J_PASSWORD", "")}
+        return
+
     with Neo4jContainer("neo4j:5.26-community", password="consensus-neo4j") as c:
         yield {"uri": c.get_connection_url(), "password": "consensus-neo4j"}
 
 
 @pytest.fixture
-def neo4j(_neo4j_conf: dict[str, str]) -> Any:
+def neo4j(_neo4j_conf: dict[str, str]) -> Iterator[Any]:
+    """Neo4j community has one database and tests wipe it, so on a shared server tests from all worktrees take turns
+    (exclusive file lock held for the whole test)."""
+    import fcntl
+
     from consensus.core import graphdb
 
-    _set_env(
-        CC_NEO4J_URI=_neo4j_conf["uri"], CC_NEO4J_USER="neo4j", CC_NEO4J_PASSWORD=_neo4j_conf["password"]
-    )
-    drv = graphdb.get_driver()
-    with drv.session() as s:
-        s.run("MATCH (n) DETACH DELETE n")
-    graphdb.ensure_constraints()
-    return drv
+    _set_env(CC_NEO4J_URI=_neo4j_conf["uri"], CC_NEO4J_USER="neo4j", CC_NEO4J_PASSWORD=_neo4j_conf["password"])
+    lock_file = None
+    if os.environ.get("CC_TEST_NEO4J_URI"):
+        lock_file = open(os.environ.get("CC_TEST_NEO4J_LOCK", "/tmp/cc-test-neo4j.lock"), "w")  # noqa: S108
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+    try:
+        drv = graphdb.get_driver()
+        with drv.session() as s:
+            s.run("MATCH (n) DETACH DELETE n")
+        graphdb.ensure_constraints()
+        yield drv
+    finally:
+        if lock_file is not None:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
+            lock_file.close()
 
 
 # ---------------------------------------------------------------- API helpers
