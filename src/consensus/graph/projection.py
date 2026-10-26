@@ -22,6 +22,7 @@ from sqlalchemy.sql import TextClause
 
 from consensus.core import graphdb, jobs
 from consensus.core.db import session_scope
+from consensus.core.log import logger
 from consensus.core.timeutil import utcnow
 
 BATCH_SIZE = 200
@@ -435,7 +436,10 @@ def project_report(report_id: str) -> bool:
         with driver.session() as neo:
             neo.execute_write(_write)
     except Exception:
-        _mark_failed(report_id)
+        try:
+            _mark_failed(report_id)
+        except Exception:  # never mask the projection error with a bookkeeping error
+            logger.exception("could not record graph projection failure for {}", report_id)
         raise
 
     _mark_done(report_id)
