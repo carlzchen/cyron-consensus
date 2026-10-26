@@ -119,3 +119,7 @@
 
 ### X19 · 2026-10-26 · wave 2 并行度
 - P=2、G=2（Docker 内存 8 GB，见 X17）；`pipe fix` 并发≤2（并发写 .pipeline/state.json 曾导致一次 FileNotFoundError，重跑即可）
+
+### X20 · 2026-10-26 · 提高 worker 并发（用户指示）
+- 用户：尽量多 worker 同时干活。决定：`--parallel` 按任务数拉满（不再限 2）；瓶颈是门禁（Docker 8 GB），所以 `--gate-parallel` 保持 2；`pipe fix` 并发最多 3（并发写 state.json 竞态用重跑兜底）
+- 剩余可并行的工作很少（只剩 T28 和修复）；可把延后的 SHOULD-FIX 整理成追加任务，让 DeepSeek 不闲着
