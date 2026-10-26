@@ -80,10 +80,13 @@ test-infra:
 	docker run -d --name cc-test-mongo -p 127.0.0.1:37017:27017 mongo:7 --wiredTigerCacheSizeGB 0.5 >/dev/null || docker start cc-test-mongo >/dev/null
 	docker run -d --name cc-test-minio -p 127.0.0.1:39000:9000 -e MINIO_ROOT_USER=testkey -e MINIO_ROOT_PASSWORD=testsecret123 \
 	  pgsty/minio:latest server /data >/dev/null || docker start cc-test-minio >/dev/null
-	@echo "export CC_TEST_MYSQL_URL=mysql+pymysql://root:test@127.0.0.1:33306/ CC_TEST_MILVUS_URI=http://127.0.0.1:39530 CC_TEST_MONGO_URL=mongodb://127.0.0.1:37017 CC_TEST_MINIO_ENDPOINT=127.0.0.1:39000 CC_TEST_MINIO_ACCESS_KEY=testkey CC_TEST_MINIO_SECRET_KEY=testsecret123"
+	docker run -d --name cc-test-neo4j -p 127.0.0.1:37687:7687 -e NEO4J_AUTH=neo4j/testneo4j123 \
+	  -e NEO4J_server_memory_heap_max__size=512m -e NEO4J_server_memory_pagecache_size=128m neo4j:5.26-community \
+	  >/dev/null || docker start cc-test-neo4j >/dev/null
+	@echo "export CC_TEST_MYSQL_URL=mysql+pymysql://root:test@127.0.0.1:33306/ CC_TEST_MILVUS_URI=http://127.0.0.1:39530 CC_TEST_MONGO_URL=mongodb://127.0.0.1:37017 CC_TEST_MINIO_ENDPOINT=127.0.0.1:39000 CC_TEST_MINIO_ACCESS_KEY=testkey CC_TEST_MINIO_SECRET_KEY=testsecret123 CC_TEST_NEO4J_URI=bolt://127.0.0.1:37687 CC_TEST_NEO4J_PASSWORD=testneo4j123"
 
 test-infra-down:
-	-docker rm -f cc-test-mysql cc-test-milvus cc-test-mongo cc-test-minio
+	-docker rm -f cc-test-mysql cc-test-milvus cc-test-mongo cc-test-minio cc-test-neo4j
 
 # Prompts for the password in your terminal.
 create-admin:
